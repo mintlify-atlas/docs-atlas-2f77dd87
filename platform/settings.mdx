@@ -1,0 +1,268 @@
+---
+title: "Console-wide deployment settings and configuration"
+description: "DeploymentSettings is Plural Console's global config resource, covering agent Helm values, observability backends, AI providers, and fleet access policies."
+---
+
+`DeploymentSettings` is the central configuration resource that governs how the entire Plural Console deployment system behaves. A single instance of this resource — typically named `global` in the `plrl-deploy-operator` namespace — sets defaults that apply to every cluster agent, every service reconciliation loop, and every monitoring and AI integration. You can manage it declaratively through the Kubernetes CRD or interactively through the **Settings** → **Global settings** section of the Console UI.
+
+## The DeploymentSettings resource
+
+The resource is namespace-scoped and reconciled by the Console's Go controller. Changes you apply to the resource are reflected in the Console API within seconds. The full structure covers agent configuration, repository references, observability connections, logging backends, AI settings, and cost management.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: DeploymentSettings
+metadata:
+  name: global
+  namespace: plrl-deploy-operator
+spec:
+  managementRepo: "https://github.com/your-org/infrastructure"
+  agentHelmValues:
+    annotations:
+      company.com/team: "platform"
+  bindings:
+    read:
+      - groupName: developers
+    write:
+      - groupName: platform-engineers
+  deploymentRepositoryRef:
+    name: main-deployment-repo
+    namespace: plrl-deploy-operator
+  prometheusConnection:
+    host: "https://prometheus.example.com"
+    user: "monitoring"
+    passwordSecretRef:
+      name: prometheus-creds
+      key: password
+  ai:
+    enabled: true
+    provider: OPENAI
+    openAI:
+      model: "gpt-4"
+      tokenSecretRef:
+        name: openai-secret
+        key: token
+  cost:
+    recommendationCushion: 20
+    recommendationThreshold: 100
+```
+
+## Global settings in the UI
+
+The Console UI exposes the same configuration surface through **Settings** → **Global settings**. The UI is organized into sub-sections that correspond directly to `DeploymentSettingsSpec` fields:
+
+| UI section             | Corresponding spec field(s)                              |
+|------------------------|----------------------------------------------------------|
+| Agents                 | `agentHelmValues`                                        |
+| Repositories           | `deploymentRepositoryRef`, `scaffoldsRepositoryRef`, `managementRepo` |
+| Permissions            | `bindings`                                               |
+| Observability          | `prometheusConnection`, `lokiConnection`, `logging`      |
+| OIDC                   | Managed via separate `OIDCProvider` resources            |
+| SMTP                   | Email notification configuration                         |
+| AI settings            | `ai`                                                     |
+
+## Key settings
+
+### Agent Helm values
+
+`agentHelmValues` lets you inject custom Helm values into every agent deployed by Console. This is the right place for cross-cutting concerns such as annotations, tolerations, or image pull secrets that should apply uniformly across your entire fleet.
+
+```yaml
+spec:
+  agentHelmValues:
+    annotations:
+      company.com/team: "platform"
+      company.com/env: "production"
+    tolerations:
+      - key: dedicated
+        operator: Equal
+        value: platform
+        effect: NoSchedule
+```
+
+### Management repository
+
+`managementRepo` is the root Git repository for your Plural infrastructure, typically the repository created by `plural up`. Console uses it as a reference point for bootstrapping new clusters.
+
+```yaml
+spec:
+  managementRepo: "https://github.com/your-org/plural-infra"
+```
+
+### Observability integrations
+
+Connect Console to Prometheus for metrics and Loki for logs. Console uses these connections to surface workload metrics and log streams in the UI.
+
+<Tabs>
+  <Tab title="Prometheus">
+    ```yaml
+    spec:
+      prometheusConnection:
+        host: "https://prometheus.example.com"
+        user: monitoring
+        passwordSecretRef:
+          name: prometheus-creds
+          key: password
+    ```
+  </Tab>
+  <Tab title="Loki">
+    ```yaml
+    spec:
+      lokiConnection:
+        host: "https://loki.example.com"
+        user: loki
+        passwordSecretRef:
+          name: loki-creds
+          key: password
+    ```
+  </Tab>
+</Tabs>
+
+### Logging backend
+
+The `logging` section configures Console's log aggregation integration. Three drivers are supported: `VICTORIA`, `ELASTIC`, and `OPENSEARCH`.
+
+<Tabs>
+  <Tab title="VictoriaMetrics">
+    ```yaml
+    spec:
+      logging:
+        enabled: true
+        driver: VICTORIA
+        victoria:
+          host: "https://victoria.example.com"
+    ```
+  </Tab>
+  <Tab title="Elasticsearch">
+    ```yaml
+    spec:
+      logging:
+        enabled: true
+        driver: ELASTIC
+        elastic:
+          host: "https://elasticsearch.example.com"
+          index: "console-logs"
+          user: elastic
+          passwordSecretRef:
+            name: elastic-creds
+            key: password
+    ```
+  </Tab>
+  <Tab title="OpenSearch">
+    ```yaml
+    spec:
+      logging:
+        enabled: true
+        driver: OPENSEARCH
+        opensearch:
+          host: "https://opensearch.example.com"
+          index: "console-logs"
+          awsAccessKeyId: "AKIAIOSFODNN7EXAMPLE"
+          awsRegion: "us-east-1"
+          awsSecretAccessKeySecretRef:
+            name: opensearch-aws-creds
+            key: secretAccessKey
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  For OpenSearch on AWS, you can omit `awsAccessKeyId` and use `usePodIdentity: true` instead. This configures the controller to use the EKS Pod Identity credential chain (IRSA or instance metadata).
+</Note>
+
+### AI configuration
+
+Enable AI-powered insights and the infrastructure chat assistant by setting `ai.enabled: true` and configuring an LLM provider. Console supports OpenAI and other providers accessible through the API.
+
+```yaml
+spec:
+  ai:
+    enabled: true
+    provider: OPENAI
+    openAI:
+      model: "gpt-4"
+      tokenSecretRef:
+        name: openai-secret
+        key: token
+```
+
+<Warning>
+  The `tokenSecretRef` must reference a Secret in the same namespace as the `DeploymentSettings` resource (`plrl-deploy-operator` by default). Ensure the secret exists before applying the settings resource, or the controller will enter an error state until the secret is created.
+</Warning>
+
+### Cost management
+
+`cost` controls the thresholds Console uses when generating resource rightsizing recommendations.
+
+```yaml
+spec:
+  cost:
+    recommendationCushion: 20     # percentage buffer added on top of observed usage
+    recommendationThreshold: 100  # minimum monthly savings (USD) to surface a recommendation
+```
+
+### Infrastructure stacks settings
+
+`stacks` provides global configuration for all Terraform and Pulumi stack runs, including the default job configuration for stack execution.
+
+```yaml
+spec:
+  stacks:
+    jobSpec:
+      namespace: plrl-deploy-operator
+      serviceAccountName: plural-stacks
+```
+
+## DeploymentSettings spec field reference
+
+<ParamField path="spec.agentHelmValues" type="object">
+  Custom Helm values applied to every cluster agent. Useful for adding annotations, labels, or tolerations uniformly across the fleet.
+</ParamField>
+
+<ParamField path="spec.managementRepo" type="string">
+  URL of the root infrastructure Git repository, typically the `plural up` repository.
+</ParamField>
+
+<ParamField path="spec.bindings" type="DeploymentSettingsBindings">
+  Global read, write, create, and Git access bindings for the Console deployment system. See [Access control](/platform/access-control) for details.
+</ParamField>
+
+<ParamField path="spec.deploymentRepositoryRef" type="NamespacedName">
+  Reference to the primary `GitRepository` resource used for service deployments.
+</ParamField>
+
+<ParamField path="spec.scaffoldsRepositoryRef" type="NamespacedName">
+  Reference to the `GitRepository` resource used for PR automation scaffolds.
+</ParamField>
+
+<ParamField path="spec.prometheusConnection" type="HTTPConnection">
+  Connection details for a Prometheus instance. Used to power metrics in the Console UI.
+</ParamField>
+
+<ParamField path="spec.lokiConnection" type="HTTPConnection">
+  Connection details for a Loki instance. Used to stream logs in the Console UI.
+</ParamField>
+
+<ParamField path="spec.logging" type="LoggingSettings">
+  Log aggregation backend configuration. Supports `VICTORIA`, `ELASTIC`, and `OPENSEARCH` drivers.
+</ParamField>
+
+<ParamField path="spec.ai" type="AISettings">
+  LLM provider configuration for AI-powered insights and the infrastructure chat assistant.
+</ParamField>
+
+<ParamField path="spec.cost" type="CostSettings">
+  Thresholds and cushion values for the cost management recommendation engine.
+</ParamField>
+
+<ParamField path="spec.metrics" type="MetricsSettings">
+  OpenTelemetry metrics export configuration.
+</ParamField>
+
+<ParamField path="spec.stacks" type="StackSettings">
+  Global configuration for infrastructure stack execution jobs.
+</ParamField>
+
+<ParamField path="spec.reconciliation" type="object">
+  Optional drift detection and reconciliation interval settings for this resource.
+</ParamField>

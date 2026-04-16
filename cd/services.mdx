@@ -1,0 +1,320 @@
+---
+title: "Deploying services via GitOps in the Plural Console"
+description: "ServiceDeployment maps a Git path to a target cluster, delivering Helm, Kustomize, or raw YAML with drift detection and per-component health tracking."
+---
+
+A **service** in Plural Console is the unit of deployment: it binds a source (a Git repository folder, a Helm chart, or both) to a target cluster and namespace. The Console deployment operator continuously reconciles the cluster's live state against the desired state expressed in the service definition. When a new commit lands in the referenced repository, the operator fetches the updated manifests and applies them — no CI pipeline push required.
+
+Services are created either through the Console UI or by applying a `ServiceDeployment` CRD in the management cluster. Both methods produce the same result; the CRD approach is recommended for teams that want full GitOps control over their deployment definitions.
+
+## What a service tracks
+
+Each service deployment surfaces the following in the Console UI and via the operator status:
+
+- **Sync state** — whether the live cluster state matches what is in Git.
+- **Component health** — per-resource status (`RUNNING`, `PENDING`, `FAILED`) for every Kubernetes object owned by the service.
+- **Error messages** — surfaced directly from the Kubernetes API when components fail to apply.
+- **Revision history** — a log of every Git SHA that has been applied to this service.
+
+## Creating a service
+
+<Tabs>
+  <Tab title="Console UI">
+    <Steps>
+      <Step title="Open the Services tab">
+        Navigate to **CD** → **Services**.
+      </Step>
+      <Step title="Click Deploy service">
+        Click **Deploy service** in the top-right corner.
+      </Step>
+      <Step title="Select a repository">
+        Choose a registered `GitRepository` from the dropdown, or register a new one by providing its URL.
+      </Step>
+      <Step title="Set the Git reference">
+        Enter the **folder** path within the repository and the **branch** or **tag** to track.
+      </Step>
+      <Step title="Choose a deployment mode">
+        Select **Raw YAML**, **Helm**, or **Kustomize** depending on how your manifests are structured.
+      </Step>
+      <Step title="Select the target cluster and namespace">
+        Pick the cluster handle and the namespace to deploy into. Enable **Create namespace** if it does not exist yet.
+      </Step>
+      <Step title="Save">
+        Click **Deploy**. The Console schedules the first sync immediately.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="ServiceDeployment CRD">
+    Apply a `ServiceDeployment` resource in the management cluster. The Go operator reconciles it and creates the service in the Console API.
+
+    ```yaml
+    apiVersion: deployments.plural.sh/v1alpha1
+    kind: ServiceDeployment
+    metadata:
+      name: payments-api
+      namespace: plrl-deploy-operator
+    spec:
+      namespace: payments
+      cluster: prod-us-east          # cluster handle
+      repositoryRef:
+        kind: GitRepository
+        name: platform-gitops
+        namespace: plrl-deploy-operator
+      git:
+        ref: main
+        folder: services/payments-api
+      syncConfig:
+        createNamespace: true
+        enforceNamespace: true
+    ```
+  </Tab>
+</Tabs>
+
+## Deployment modes
+
+### Raw YAML
+
+Point the service at a folder containing Kubernetes manifests. The Console applies them with `kubectl apply` semantics. By default, Liquid templating is enabled, so you can reference service configuration values directly in your YAML files.
+
+```yaml
+spec:
+  git:
+    ref: main
+    folder: k8s/payments
+  templated: true          # Liquid templating enabled (default)
+  configuration:
+    image_tag: "v2.4.1"
+    replica_count: "3"
+```
+
+### Helm
+
+Deploy a Helm chart stored in Git or fetched from a Helm repository. You can overlay values inline, from a Kubernetes Secret, or from a ConfigMap.
+
+```yaml
+spec:
+  cluster: staging
+  repositoryRef:
+    kind: GitRepository
+    name: platform-gitops
+    namespace: plrl-deploy-operator
+  helm:
+    chart: my-app
+    version: "1.4.2"
+    url: https://charts.example.com
+    values:
+      replicaCount: 2
+      image:
+        tag: v1.4.2
+    valuesFiles:
+      - helm/values-staging.yaml
+    release: my-app-staging
+    ignoreHooks: false
+```
+
+To source a chart from Git instead of a Helm registry, use the `git` field inside `helm`:
+
+```yaml
+spec:
+  helm:
+    git:
+      ref: main
+      folder: charts/my-app
+    repositoryRef:
+      kind: GitRepository
+      name: platform-gitops
+      namespace: plrl-deploy-operator
+    valuesFiles:
+      - values-production.yaml
+```
+
+### Kustomize
+
+Point at a folder containing a `kustomization.yaml` file. You can optionally enable Helm chart inflation within the Kustomize build.
+
+```yaml
+spec:
+  kustomize:
+    path: environments/staging
+    enableHelm: true       # inflate helmCharts entries in kustomization.yaml
+    envsubst: false
+```
+
+### Multi-source and renderers
+
+For advanced scenarios, define multiple `sources` and per-path `renderers`:
+
+```yaml
+spec:
+  sources:
+    - repositoryRef:
+        kind: GitRepository
+        name: base-manifests
+        namespace: plrl-deploy-operator
+      git:
+        ref: main
+        folder: base
+    - repositoryRef:
+        kind: GitRepository
+        name: env-overrides
+        namespace: plrl-deploy-operator
+      git:
+        ref: main
+        folder: overlays/staging
+  renderers:
+    - path: base
+      type: HELM
+    - path: overlays/staging
+      type: KUSTOMIZE
+```
+
+## Full ServiceDeployment spec reference
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: ServiceDeployment
+metadata:
+  name: payments-api
+  namespace: plrl-deploy-operator
+spec:
+  # Display name. Defaults to metadata.name if omitted.
+  name: payments-api
+
+  # Target namespace in the workload cluster.
+  namespace: payments
+
+  # Semantic version for this deployment revision.
+  version: "1.0.0"
+
+  # Prevent accidental deletion.
+  protect: false
+
+  # Target cluster — use handle or clusterRef (not both).
+  cluster: prod-us-east
+  # clusterRef:
+  #   kind: Cluster
+  #   name: production-us-east
+  #   namespace: plrl-deploy-operator
+
+  # Source repository.
+  repositoryRef:
+    kind: GitRepository
+    name: platform-gitops
+    namespace: plrl-deploy-operator
+
+  # Git location within the repository.
+  git:
+    ref: main
+    folder: services/payments-api
+
+  # Helm configuration (alternative to git for Helm charts).
+  # helm: ...
+
+  # Kustomize configuration.
+  # kustomize: ...
+
+  # Sync behavior.
+  syncConfig:
+    createNamespace: true
+    deleteNamespace: false
+    enforceNamespace: true
+    requireOwnership: true
+    labels:
+      managed-by: plural
+    annotations:
+      team: payments
+
+  # Non-secret key-value pairs available for Liquid templating.
+  configuration:
+    log_level: info
+
+  # Secret containing additional configuration for templating.
+  # configurationRef:
+  #   name: payments-secrets
+  #   namespace: plrl-deploy-operator
+
+  # Services that must be healthy before this one is deployed.
+  dependencies:
+    - name: postgres
+
+  # RBAC bindings for this service.
+  bindings:
+    read:
+      - groupName: developers
+    write:
+      - groupName: platform-admins
+
+  # Reconciliation frequency.
+  reconciliation:
+    interval: 5m
+```
+
+## Sync configuration
+
+The `syncConfig` block controls how the deployment operator applies and reconciles manifests.
+
+<ParamField body="createNamespace" type="boolean" default="true">
+  Automatically creates the target namespace if it does not exist. When you also set `labels` or `annotations`, those are applied to the created namespace.
+</ParamField>
+
+<ParamField body="deleteNamespace" type="boolean" default="false">
+  Deletes the namespace when the service is deleted. Use with caution in shared namespaces.
+</ParamField>
+
+<ParamField body="enforceNamespace" type="boolean" default="false">
+  Rewrites all resources to deploy into the service namespace, ignoring any namespace set in the manifests themselves.
+</ParamField>
+
+<ParamField body="requireOwnership" type="boolean" default="true">
+  Fails deployment if any resource is already owned by a different service. Prevents accidental cross-service resource conflicts.
+</ParamField>
+
+<ParamField body="diffNormalizers" type="array">
+  JSON pointer rules that control which fields are excluded from drift detection. Useful for fields that are mutated by controllers (e.g., `status`, `resourceVersion`).
+</ParamField>
+
+## Component health
+
+After each sync, the operator reports back the state of every Kubernetes resource it manages:
+
+```yaml
+status:
+  components:
+    - id: "abc123"
+      name: payments-api
+      kind: Deployment
+      group: apps
+      version: v1
+      namespace: payments
+      state: RUNNING
+      synced: true
+    - id: "def456"
+      name: payments-api
+      kind: Service
+      version: v1
+      namespace: payments
+      state: RUNNING
+      synced: true
+  errors: []
+```
+
+Possible `state` values: `RUNNING`, `PENDING`, `FAILED`.
+
+<Warning>
+  If a component is `FAILED`, the raw Kubernetes event message is surfaced in `status.errors`. Check that first before reaching for `kubectl describe`.
+</Warning>
+
+## Service dependencies
+
+Use `dependencies` to express ordering constraints between services on the same cluster. The deployment operator will not begin applying a service until all of its named dependencies report `RUNNING`.
+
+```yaml
+spec:
+  dependencies:
+    - name: postgres
+    - name: redis
+```
+
+<Note>
+  Dependencies are resolved by service **name** on the same cluster. Cross-cluster dependencies are handled through pipeline stages instead.
+</Note>

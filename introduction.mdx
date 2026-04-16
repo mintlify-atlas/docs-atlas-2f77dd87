@@ -1,0 +1,69 @@
+---
+title: "Plural Console: All-in-One Kubernetes Control Plane"
+description: "Plural Console gives platform teams fleet-scale CD, IaC execution, AI-powered insights, and self-service DevOps workflows in one unified control plane."
+---
+
+Plural Console is the core control plane of the Plural platform, designed for platform engineering teams who manage Kubernetes infrastructure at scale. It combines GitOps-driven continuous deployment, Infrastructure as Code execution, AI-powered observability, and self-service developer workflows into a single, cohesive product you can run on your own cloud or on Plural Cloud.
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Connect your first cluster and deploy a service in under 10 minutes.
+  </Card>
+  <Card title="Installation" icon="server" href="/installation">
+    Deploy Plural Console via Helm on any Kubernetes cluster.
+  </Card>
+  <Card title="Continuous Deployment" icon="arrows-rotate" href="/cd/overview">
+    Manage fleets of clusters and services with GitOps-native CD.
+  </Card>
+  <Card title="Infrastructure Stacks" icon="layer-group" href="/stacks/overview">
+    Run Terraform and Pulumi from within Kubernetes, with full audit trails.
+  </Card>
+  <Card title="AI & Insights" icon="brain" href="/ai/overview">
+    Surface anomalies, explain Kubernetes events, and chat with your infrastructure.
+  </Card>
+  <Card title="CRD Reference" icon="code" href="/crd/cluster">
+    Explore the full Kubernetes operator API for declarative management.
+  </Card>
+</CardGroup>
+
+## What Plural Console does
+
+Plural Console tackles the operational complexity that grows as your Kubernetes footprint expands. Rather than stitching together separate tools for GitOps, IaC, cost visibility, and notifications, Console gives you a single pane of glass backed by a robust API and a Kubernetes operator.
+
+<CardGroup cols={2}>
+  <Card title="Fleet-Scale CD" icon="sitemap">
+    Deploy services across hundreds of clusters using sharded Git and Helm caches, driven by the `ServiceDeployment` and `Cluster` CRDs.
+  </Card>
+  <Card title="GitOps Pipelines" icon="code-branch">
+    Define multi-stage promotion pipelines with gates, approval steps, and context propagation between stages.
+  </Card>
+  <Card title="IaC Execution" icon="terminal">
+    Run Terraform and Pulumi stacks on-cluster — each commit triggers a reconciliation run tracked by the Console.
+  </Card>
+  <Card title="PR Automation" icon="code-pull-request">
+    Let developers self-serve configuration changes through templated pull requests, without needing cluster access.
+  </Card>
+  <Card title="AI Chatbot & Insights" icon="message-bot">
+    Ask questions about your infrastructure, get AI-generated analysis of failing workloads, and configure automated anomaly detection.
+  </Card>
+  <Card title="Cost Management" icon="chart-bar">
+    Track per-cluster and per-namespace resource costs and compare usage trends over time.
+  </Card>
+</CardGroup>
+
+## Architecture overview
+
+Plural Console has three main components that ship together:
+
+- **Elixir API server** — the core backend exposing a GraphQL API, managing sharded Git/Helm caches, and driving pipeline and observer execution.
+- **React frontend** — a full-featured web UI bundled into the server Docker image for simple self-hosting.
+- **Go operator (`go/controller`)** — a Kubernetes controller that reconciles the `deployments.plural.sh/v1alpha1` CRDs against the Console API, enabling fully declarative GitOps management.
+
+<Note>
+  The Console is designed to run inside Kubernetes. The management cluster hosts the Console and its operator; workload clusters run the [deployment operator](https://github.com/pluralsh/deployment-operator) that the Console coordinates.
+</Note>
+
+## Deployment options
+
+- **Plural Cloud** — fully managed, hosted by Plural on your behalf.
+- **Self-hosted** — deploy the `charts/console` Helm chart on any Kubernetes cluster you control. See the [Installation guide](/installation) for details.

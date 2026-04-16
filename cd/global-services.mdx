@@ -1,0 +1,262 @@
+---
+title: "Global services: fleet-wide Kubernetes deployments"
+description: "GlobalService replicates a service to every cluster matching your tag filters, turning fleet-wide rollouts into a single declarative resource."
+---
+
+As your Kubernetes fleet grows, keeping the same workload — a monitoring agent, a log forwarder, a security scanner — in sync across dozens or hundreds of clusters becomes operationally painful. A **GlobalService** solves this by decoupling the service definition from the set of clusters it runs on. You define the service once, express a targeting rule, and the Console fans the deployment out to every matching cluster automatically. When you update the source definition, all cluster instances update together.
+
+GlobalServices are defined with the `GlobalService` CRD in the management cluster. The Console operator reconciles the resource and creates or updates `ServiceDeployment` instances on every cluster that satisfies the targeting criteria.
+
+## How targeting works
+
+The Console evaluates the following fields to determine which clusters a `GlobalService` covers:
+
+| Field | Behavior |
+|---|---|
+| `tags` | Clusters must match **all** specified tag key-value pairs |
+| `distro` | Restricts to clusters with a specific Kubernetes distribution (`EKS`, `AKS`, `GKE`, `RKE`, `K3S`, `OPENSHIFT`, `GENERIC`) |
+| `mgmt` | When `true`, includes management clusters in the target set |
+| `projectRef` | Restricts to clusters within a specific project |
+| `ignoreClusters` | Explicitly excludes named cluster handles from the target set |
+
+All targeting fields are AND-combined. A cluster must satisfy every condition specified.
+
+## GlobalService CRD
+
+The simplest case: deploy a Fluentd log forwarder to every cluster tagged `env: production`.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: GlobalService
+metadata:
+  name: fluentd-forwarder
+  namespace: plrl-deploy-operator
+spec:
+  tags:
+    env: production
+  template:
+    namespace: logging
+    repositoryRef:
+      kind: GitRepository
+      name: platform-gitops
+      namespace: plrl-deploy-operator
+    git:
+      ref: main
+      folder: services/fluentd
+    syncConfig:
+      createNamespace: true
+```
+
+## Full spec reference
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: GlobalService
+metadata:
+  name: node-exporter
+  namespace: plrl-deploy-operator
+spec:
+  # Human-readable name. Defaults to metadata.name.
+  name: node-exporter
+
+  # Tag filter — ALL tags must match for a cluster to be targeted.
+  tags:
+    env: production
+    monitored: "true"
+
+  # Restrict to a specific Kubernetes distribution.
+  # Enum: GENERIC | EKS | AKS | GKE | RKE | K3S | OPENSHIFT
+  distro: EKS
+
+  # Include management clusters in the target set.
+  mgmt: false
+
+  # Reconciliation interval for the global service controller.
+  interval: 10m
+
+  # Reparent: take ownership of existing services that match targeting criteria.
+  reparent: false
+
+  # Cluster handles to exclude even if they match other criteria.
+  ignoreClusters:
+    - dev-sandbox
+    - legacy-cluster
+
+  # Scope to a specific project.
+  # projectRef:
+  #   name: platform-project
+  #   namespace: plrl-deploy-operator
+
+  # Reference an existing ServiceDeployment as the template source.
+  # serviceRef:
+  #   kind: ServiceDeployment
+  #   name: node-exporter-template
+  #   namespace: plrl-deploy-operator
+
+  # Inline service template (alternative to serviceRef).
+  template:
+    namespace: monitoring
+    repositoryRef:
+      kind: GitRepository
+      name: platform-gitops
+      namespace: plrl-deploy-operator
+    git:
+      ref: main
+      folder: services/node-exporter
+    helm:
+      chart: prometheus-node-exporter
+      version: "4.23.0"
+      url: https://prometheus-community.github.io/helm-charts
+      values:
+        tolerations:
+          - operator: Exists
+        resources:
+          requests:
+            cpu: 50m
+            memory: 32Mi
+    syncConfig:
+      createNamespace: true
+    bindings:
+      read:
+        - groupName: sre-team
+
+  # Cascade controls what happens when the GlobalService is deleted.
+  cascade:
+    detach: false   # leave Kubernetes objects in place, remove from Console
+    delete: true    # delete from Console AND from target clusters
+
+  # Context for dynamic template overrides (Liquid-templated).
+  context:
+    raw:
+      chart_version: "4.23.0"
+
+  # Reconciliation settings.
+  reconciliation:
+    interval: 5m
+```
+
+## Key spec fields
+
+<ParamField body="tags" type="map[string]string">
+  Tag selector. Every key-value pair must be present on a cluster for it to be included. An empty `tags` map with no other filters targets all clusters — use with care.
+</ParamField>
+
+<ParamField body="distro" type="string">
+  Filter by Kubernetes distribution. Accepts `GENERIC`, `EKS`, `AKS`, `GKE`, `RKE`, `K3S`, or `OPENSHIFT`.
+</ParamField>
+
+<ParamField body="mgmt" type="boolean" default="false">
+  When `true`, the management cluster (where the Console itself runs) is included in the target set. Useful for fleet-wide tooling that should run everywhere.
+</ParamField>
+
+<ParamField body="reparent" type="boolean" default="false">
+  When `true`, the GlobalService takes ownership of any existing `ServiceDeployment` instances that match the template and targeting criteria. Allows adopting pre-existing services into a global policy.
+</ParamField>
+
+<ParamField body="interval" type="string" default="10m">
+  How often the controller checks for new matching clusters and reconciles. Accepts Go duration strings (e.g., `5m`, `1h`).
+</ParamField>
+
+<ParamField body="ignoreClusters" type="array[string]">
+  List of cluster handles to exclude. Useful for exempting specific clusters (e.g., a sandbox or a legacy cluster that requires special handling) from an otherwise broad targeting rule.
+</ParamField>
+
+<ParamField body="serviceRef" type="object">
+  Reference to an existing `ServiceDeployment` to use as the template. Use this when you already have a service defined and want to replicate it fleet-wide without duplicating configuration.
+</ParamField>
+
+<ParamField body="template" type="object">
+  Inline service definition to deploy to each matching cluster. Accepts the same fields as `ServiceSpec` including `git`, `helm`, `kustomize`, `syncConfig`, and `bindings`.
+</ParamField>
+
+<ParamField body="cascade" type="object">
+  Controls deletion behavior. Set `cascade.delete: true` to remove the service from both the Console and each target cluster when the `GlobalService` is deleted. Set `cascade.detach: true` to remove it from the Console only, leaving the Kubernetes objects running.
+</ParamField>
+
+<ParamField body="context" type="object">
+  Arbitrary YAML data made available to template rendering. Useful for passing environment-specific overrides (e.g., chart versions, replica counts) without duplicating the full service definition per environment.
+</ParamField>
+
+## Common patterns
+
+### Fleet-wide security tooling
+
+Deploy Falco to every EKS cluster regardless of environment:
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: GlobalService
+metadata:
+  name: falco-security
+  namespace: plrl-deploy-operator
+spec:
+  distro: EKS
+  template:
+    namespace: security
+    repositoryRef:
+      kind: GitRepository
+      name: platform-gitops
+      namespace: plrl-deploy-operator
+    helm:
+      chart: falco
+      version: "3.8.0"
+      url: https://falcosecurity.github.io/charts
+    syncConfig:
+      createNamespace: true
+```
+
+### Environment-scoped monitoring
+
+Deploy Prometheus only to production clusters, with a context variable to set the retention period:
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: GlobalService
+metadata:
+  name: prometheus-production
+  namespace: plrl-deploy-operator
+spec:
+  tags:
+    env: production
+  context:
+    raw:
+      retention: 30d
+      storageClass: gp3
+  template:
+    namespace: monitoring
+    repositoryRef:
+      kind: GitRepository
+      name: platform-gitops
+      namespace: plrl-deploy-operator
+    git:
+      ref: main
+      folder: services/prometheus
+```
+
+### Adopting existing services
+
+If you already have per-cluster `ServiceDeployment` resources for a shared service and want to consolidate them under a `GlobalService`, set `reparent: true`:
+
+```yaml
+spec:
+  reparent: true
+  tags:
+    env: staging
+  template:
+    namespace: logging
+    # ... same spec as existing services
+```
+
+<Warning>
+  Setting `reparent: true` transfers ownership of matching services to the `GlobalService`. If the `GlobalService` is later deleted with `cascade.delete: true`, all reparented services and their Kubernetes resources will be deleted too.
+</Warning>
+
+## Viewing rollout status
+
+In the Console UI, navigate to **CD** → **Global Services**. Each `GlobalService` row shows:
+
+- The number of clusters currently targeted
+- Per-cluster sync and health status
+- The last applied Git SHA or chart version
+
+You can drill into a specific cluster instance to see the same component-level health detail available on any individual `ServiceDeployment`.

@@ -1,0 +1,90 @@
+---
+title: "Overview of continuous deployment in Plural Console"
+description: "Plural Console provides GitOps-native CD across Kubernetes fleets, syncing Git state to workloads via a management cluster and deployment operator."
+---
+
+Plural Console's continuous deployment system gives platform teams a single, declarative control plane for shipping software across any number of Kubernetes clusters. Rather than managing per-cluster CI/CD pipelines, you define services, pipelines, and global policies once against a management cluster — and the Console fans that configuration out to every workload cluster in your fleet. Everything from cluster registration to multi-stage promotion pipelines is expressed as a Kubernetes CRD, giving you full GitOps auditability from day one.
+
+## How it works
+
+The CD system is built on three layers that work together:
+
+1. **Management cluster** — hosts the Plural Console server and its Go operator. This is where `Cluster`, `ServiceDeployment`, `Pipeline`, and `GlobalService` CRDs are created and reconciled. The operator continuously syncs the desired state expressed in those CRDs to the Console API.
+
+2. **Console API** — the Elixir-backed GraphQL server that stores and orchestrates deployments. It holds sharded Git and Helm caches, tracks service health, manages pipeline state, and issues deployment instructions to workload clusters.
+
+3. **Workload clusters** — each registered workload cluster runs the [Plural deployment operator](https://github.com/pluralsh/deployment-operator). This lightweight agent polls the Console API for work, pulls manifests from Git or Helm, and applies them locally — keeping your cluster in sync with the declared state.
+
+```
+Git repository
+      │  push
+      ▼
+Plural Console (management cluster)
+  ├── Go operator (reconciles CRDs)
+  ├── Elixir API  (pipeline + deployment orchestration)
+  └── Git/Helm cache
+            │  deployment instructions
+            ▼
+    Workload cluster A   Workload cluster B   …
+    (deployment-operator applies manifests)
+```
+
+<Info>
+  The deployment operator in each workload cluster connects outbound to the Console API. No inbound network access is required from the Console to workload clusters, which keeps your workload cluster network perimeter clean.
+</Info>
+
+## Core concepts
+
+<CardGroup cols={2}>
+  <Card title="Clusters" icon="server" href="/cd/clusters">
+    Register and manage Kubernetes clusters as deployment targets. Assign tags, set bindings, and monitor version and health status.
+  </Card>
+  <Card title="Services" icon="cube" href="/cd/services">
+    Deploy applications from Git using Helm, Kustomize, or raw manifests. Track component health and sync status in real time.
+  </Card>
+  <Card title="Pipelines" icon="code-branch" href="/cd/pipelines">
+    Chain services into multi-stage promotion pipelines with approval gates, job gates, and time-window constraints.
+  </Card>
+  <Card title="Global services" icon="earth-americas" href="/cd/global-services">
+    Replicate a service definition across your entire fleet — or a tag-filtered subset — with a single `GlobalService` resource.
+  </Card>
+</CardGroup>
+
+## GitOps change flow
+
+Every deployment follows the same path through the system:
+
+<Steps>
+  <Step title="Commit to Git">
+    A developer merges a change to a manifest, Helm values file, or chart version in a Git repository that is registered with the Console as a `GitRepository`.
+  </Step>
+  <Step title="Console detects the change">
+    The Console's Git cache polls for new commits. When a new SHA is detected, affected `ServiceDeployment` resources are marked as out of sync.
+  </Step>
+  <Step title="Deployment operator applies the change">
+    The deployment operator running in the target workload cluster picks up the pending work, fetches the new manifests, and applies them via `kubectl apply`. Component health is reported back to the Console.
+  </Step>
+  <Step title="Pipeline gates evaluated (if configured)">
+    If the service belongs to a `Pipeline`, promotion to the next stage is blocked until all gates on the connecting edge are satisfied — including human approval, time windows, or custom Kubernetes jobs.
+  </Step>
+  <Step title="Fleet-wide rollout (if using GlobalService)">
+    For services managed by a `GlobalService`, the Console fans out the same update to every matching cluster automatically, respecting any tag-based targeting rules.
+  </Step>
+</Steps>
+
+## Console UI navigation
+
+The CD section of the Console UI is organized into tabs that mirror the core concepts above. You can find the CD area at the top-level navigation under **CD**.
+
+| Tab | What it shows |
+|---|---|
+| **Clusters** | All registered clusters with health, version, and last-pinged status |
+| **Services** | All service deployments with sync state and component health |
+| **Global Services** | Fleet-wide service definitions and their per-cluster rollout status |
+| **Repositories** | Registered Git repositories and their health |
+| **Pipelines** | Multi-stage deployment pipelines and their current stage |
+| **Observers** | Watchers that trigger deployments on external events |
+
+<Note>
+  The tabs visible to a given user depend on their persona configuration. Admins see all tabs; restricted personas may see only the tabs enabled for their role.
+</Note>

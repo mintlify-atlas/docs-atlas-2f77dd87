@@ -1,0 +1,316 @@
+---
+title: "Routing Kubernetes event notifications to Slack and Teams"
+description: "Use NotificationRouter and NotificationSink CRDs to route Console events to Slack, Teams, email, or in-app notifications with fine-grained event filtering."
+---
+
+Plural Console emits structured events whenever something significant happens — a service deployment updates, a stack run completes, a pipeline advances, or an AI insight is generated. The notification system lets you declaratively configure which events matter to which teams and where those teams should be reached. Two CRDs work together to do this: `NotificationSink` defines a delivery destination, and `NotificationRouter` subscribes to events and routes matching ones to one or more sinks.
+
+## Architecture overview
+
+```
+Console events
+      │
+      ▼
+NotificationRouter          ← subscribes to event types, applies filters
+      │
+      ├─── NotificationSink (Slack webhook)
+      ├─── NotificationSink (Teams webhook)
+      └─── NotificationSink (Plural in-app)
+```
+
+A single router can fan out to multiple sinks simultaneously. Multiple routers can exist in parallel, each serving a different team or use case, and each with its own filter criteria.
+
+## Notification sinks
+
+A `NotificationSink` represents a single delivery channel. Three sink types are supported:
+
+| Type | Delivery mechanism |
+| --- | --- |
+| `SLACK` | Incoming webhook URL to a Slack channel |
+| `TEAMS` | Incoming webhook URL to a Microsoft Teams channel |
+| `PLURAL` | In-app notifications inside the Plural Console UI, with optional SMTP email delivery |
+
+### Slack sink
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationSink
+metadata:
+  name: slack-platform-alerts
+  namespace: plrl-deploy-operator
+spec:
+  type: SLACK
+  configuration:
+    slack:
+      url: "https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX"
+```
+
+### Microsoft Teams sink
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationSink
+metadata:
+  name: teams-ops-channel
+  namespace: plrl-deploy-operator
+spec:
+  type: TEAMS
+  configuration:
+    teams:
+      url: "https://myorg.webhook.office.com/webhookb2/..."
+```
+
+### In-app (Plural) sink with email
+
+The `PLURAL` type delivers notifications inside the Console UI. Set `urgent: true` to also trigger immediate email delivery via SMTP:
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationSink
+metadata:
+  name: inapp-critical
+  namespace: plrl-deploy-operator
+spec:
+  type: PLURAL
+  configuration:
+    plural:
+      priority: HIGH
+      urgent: true   # triggers immediate SMTP delivery as well
+  bindings:
+    - userEmail: "oncall@example.com"
+    - groupName: "platform-team"
+```
+
+<Info>
+  `bindings` are only meaningful for `PLURAL` sinks. For Slack and Teams, all notifications are sent to the configured webhook URL regardless of user or group membership.
+</Info>
+
+### NotificationSink field reference
+
+<ParamField body="spec.type" type="string" required>
+  Sink channel type. One of `SLACK`, `TEAMS`, or `PLURAL`.
+</ParamField>
+
+<ParamField body="spec.configuration.slack.url" type="string">
+  Slack incoming webhook URL. Required when `type` is `SLACK`.
+</ParamField>
+
+<ParamField body="spec.configuration.teams.url" type="string">
+  Teams incoming webhook URL. Required when `type` is `TEAMS`.
+</ParamField>
+
+<ParamField body="spec.configuration.plural.priority" type="string">
+  Notification priority for in-app delivery. One of `LOW`, `MEDIUM`, or `HIGH`.
+</ParamField>
+
+<ParamField body="spec.configuration.plural.urgent" type="boolean">
+  When `true`, triggers immediate email delivery via SMTP in addition to in-app display.
+</ParamField>
+
+<ParamField body="spec.bindings" type="array">
+  List of user email addresses or group names that should receive in-app notifications. Only applies to `PLURAL` sinks.
+</ParamField>
+
+## Notification routers
+
+A `NotificationRouter` subscribes to one or more event types and forwards matching events to configured sinks. Filters let you narrow delivery to events affecting specific services, clusters, or pipelines.
+
+### Subscribing to all events
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationRouter
+metadata:
+  name: catch-all-router
+  namespace: plrl-deploy-operator
+spec:
+  events:
+    - "*"
+  sinks:
+    - name: slack-platform-alerts
+      namespace: plrl-deploy-operator
+```
+
+### Subscribing to specific event types
+
+Event names follow the pattern `<resource>.<action>`. Use the table below to pick the events relevant to your team:
+
+| Event | Description |
+| --- | --- |
+| `service.update` | A service deployment was updated |
+| `stack.run` | An infrastructure stack run started |
+| `stack.pending` | A stack run is waiting for approval |
+| `pipeline.update` | A pipeline stage advanced |
+| `pr.close` | A pull request was closed |
+| `alert.fired` | An alert transitioned to firing |
+| `alert.resolved` | A firing alert was resolved |
+| `service.insight` | AI generated an insight for a service |
+| `cluster.insight` | AI generated an insight for a cluster |
+| `stack.insight` | AI generated an insight for a stack |
+| `alert.insight` | AI generated an insight for an alert |
+
+```yaml
+spec:
+  events:
+    - service.update
+    - alert.fired
+    - alert.resolved
+```
+
+### Filtering by resource
+
+Filters narrow delivery to events associated with a specific resource. A router with no filters delivers all matching event types:
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationRouter
+metadata:
+  name: production-service-router
+  namespace: plrl-deploy-operator
+spec:
+  events:
+    - service.update
+    - service.insight
+  filters:
+    - serviceRef:
+        name: payments-service
+        namespace: plrl-deploy-operator
+    - clusterRef:
+        name: production-cluster
+        namespace: plrl-deploy-operator
+  sinks:
+    - name: slack-platform-alerts
+      namespace: plrl-deploy-operator
+```
+
+You can also filter by cluster handle (a short string identifier) instead of an object reference:
+
+```yaml
+filters:
+  - cluster: "prod-us-east-1"
+```
+
+### Filtering by regex pattern
+
+The `regex` filter matches against event content such as PR URLs, resource names, or error messages:
+
+```yaml
+spec:
+  events:
+    - pr.close
+  filters:
+    - regex: ".*my-org/platform-repo.*"
+  sinks:
+    - name: teams-ops-channel
+      namespace: plrl-deploy-operator
+```
+
+### NotificationRouter field reference
+
+<ParamField body="spec.events" type="array">
+  List of event types to subscribe to. Use `["*"]` to subscribe to all events, or specify individual event names from the table above.
+</ParamField>
+
+<ParamField body="spec.filters" type="array">
+  Optional list of filter criteria. Multiple filters are evaluated independently — an event is delivered if it matches any filter in the list.
+</ParamField>
+
+<ParamField body="spec.filters[].regex" type="string">
+  Regular expression matched against event content. Useful for filtering by PR URL, resource name, or error message.
+</ParamField>
+
+<ParamField body="spec.filters[].serviceRef" type="object">
+  Kubernetes object reference to a specific service deployment. Only events associated with this service are forwarded.
+</ParamField>
+
+<ParamField body="spec.filters[].clusterRef" type="object">
+  Kubernetes object reference to a specific cluster. Only events associated with this cluster are forwarded.
+</ParamField>
+
+<ParamField body="spec.filters[].cluster" type="string">
+  Short cluster handle string. Alternative to `clusterRef` when referencing clusters by handle rather than object reference.
+</ParamField>
+
+<ParamField body="spec.filters[].pipelineRef" type="object">
+  Kubernetes object reference to a specific pipeline. Only events associated with this pipeline are forwarded.
+</ParamField>
+
+<ParamField body="spec.sinks" type="array">
+  List of `NotificationSink` object references to deliver matching events to. Events are sent to all listed sinks simultaneously.
+</ParamField>
+
+## Complete example: multi-team routing
+
+The following example shows a realistic setup with two teams receiving different subsets of events:
+
+```yaml
+# Platform team receives all alerts and AI insights via Slack
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationSink
+metadata:
+  name: platform-slack
+  namespace: plrl-deploy-operator
+spec:
+  type: SLACK
+  configuration:
+    slack:
+      url: "https://hooks.slack.com/services/PLATFORM_WEBHOOK"
+---
+# On-call gets urgent in-app + email for critical alerts
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationSink
+metadata:
+  name: oncall-inapp
+  namespace: plrl-deploy-operator
+spec:
+  type: PLURAL
+  configuration:
+    plural:
+      priority: HIGH
+      urgent: true
+  bindings:
+    - groupName: "oncall"
+---
+# Router: all alert events to platform Slack
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationRouter
+metadata:
+  name: alert-router
+  namespace: plrl-deploy-operator
+spec:
+  events:
+    - alert.fired
+    - alert.resolved
+    - alert.insight
+  sinks:
+    - name: platform-slack
+      namespace: plrl-deploy-operator
+    - name: oncall-inapp
+      namespace: plrl-deploy-operator
+---
+# Router: service and stack events filtered to production cluster only
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationRouter
+metadata:
+  name: production-events-router
+  namespace: plrl-deploy-operator
+spec:
+  events:
+    - service.update
+    - stack.run
+    - stack.pending
+    - service.insight
+  filters:
+    - cluster: "prod-us-east-1"
+  sinks:
+    - name: platform-slack
+      namespace: plrl-deploy-operator
+```
+
+<Warning>
+  Webhook URLs for Slack and Teams contain embedded authentication tokens. Store them in Kubernetes secrets and reference them indirectly where possible, or restrict access to the namespace containing the `NotificationSink` resources.
+</Warning>
+
+<Tip>
+  Use `stack.pending` to alert your team when a stack run requires manual approval before it can proceed. This prevents runs from stalling silently when an approver misses the in-console notification.
+</Tip>

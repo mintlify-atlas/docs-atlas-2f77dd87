@@ -1,0 +1,249 @@
+---
+title: "Pipeline CRD reference: multi-stage deployments"
+description: "Declaratively define multi-stage deployment pipelines with approval gates, job validation, and automated service promotion across environments."
+---
+
+A `Pipeline` resource models a full continuous delivery workflow inside Plural Console. Each pipeline consists of named **stages** — logical environments such as `staging` or `production` — and **edges** that define how services flow from one stage to the next. Edges can carry one or more **gates** that act as checkpoints: a human must approve the promotion, a time window must be open, or a Kubernetes Job must complete successfully before the promotion proceeds. This lets you ship changes confidently through every environment with the exact level of automation and oversight your organisation requires.
+
+<Note>
+A `Pipeline` does not deploy services itself. It references existing `ServiceDeployment` resources and orchestrates promotions between them.
+</Note>
+
+## Resource structure
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: Pipeline
+metadata:
+  name: my-app
+  namespace: infra
+spec:
+  stages: [...]
+  edges: [...]
+```
+
+## Spec fields
+
+<ParamField path="stages" type="PipelineStage[]">
+  Ordered list of stages the pipeline progresses through. Each stage groups one or more `ServiceDeployment` references and optional promotion criteria.
+</ParamField>
+
+<ParamField path="edges" type="PipelineEdge[]">
+  Directed connections between stages. An edge from stage A to stage B means that after A is healthy a promotion to B can begin, subject to any gates attached to the edge.
+</ParamField>
+
+<ParamField path="flowRef" type="ObjectReference">
+  Optional reference to a `Flow` resource that provides broader application context for this pipeline.
+</ParamField>
+
+<ParamField path="projectRef" type="ObjectReference">
+  Scopes the pipeline to a specific Plural project. Defaults to the default project when omitted.
+</ParamField>
+
+<ParamField path="bindings" type="Bindings">
+  Read and write RBAC policies controlling which users and groups can view or modify this pipeline.
+</ParamField>
+
+<ParamField path="reconciliation" type="Reconciliation">
+  Controls drift detection frequency and reconciliation intervals for this resource.
+</ParamField>
+
+---
+
+## PipelineStage
+
+<ParamField path="name" type="string" required>
+  Unique name for this stage within the pipeline (e.g. `staging`, `production`).
+</ParamField>
+
+<ParamField path="services" type="PipelineStageService[]">
+  Services deployed at this stage, together with optional promotion criteria that gate when each service may advance.
+</ParamField>
+
+### PipelineStageService
+
+<ParamField path="serviceRef" type="ObjectReference">
+  Reference to the `ServiceDeployment` being managed at this stage.
+</ParamField>
+
+<ParamField path="criteria" type="PipelineStageServicePromotionCriteria">
+  Optional rules that control how the service gets promoted, including which upstream service or PR automation to source changes from.
+</ParamField>
+
+### PipelineStageServicePromotionCriteria
+
+<ParamField path="serviceRef" type="ObjectReference">
+  Source `ServiceDeployment` to promote from (e.g. the staging service that provides the new image tag).
+</ParamField>
+
+<ParamField path="prAutomationRef" type="ObjectReference">
+  Source `PrAutomation` to use when promoting via a pull request workflow.
+</ParamField>
+
+<ParamField path="repository" type="string">
+  Repository slug (e.g. `pluralsh/console`) used by the referenced PR automation.
+</ParamField>
+
+<ParamField path="secrets" type="string[]">
+  Secret names to copy from the source stage into the destination during promotion.
+</ParamField>
+
+<ParamField path="ai" type="AiCriteria">
+  AI-assisted promotion configuration. When enabled the console generates the required GitOps changes using a Liquid-templated prompt.
+</ParamField>
+
+<ParamField path="connectionRef" type="ObjectReference">
+  SCM connection used for AI-assisted PR-based promotions.
+</ParamField>
+
+---
+
+## PipelineEdge
+
+<ParamField path="from" type="string">
+  Name of the stage this edge originates from.
+</ParamField>
+
+<ParamField path="to" type="string">
+  Name of the stage this edge points to.
+</ParamField>
+
+<ParamField path="fromId" type="string">
+  Console-assigned ID of the source stage. Use `from` (by name) when authoring manifests.
+</ParamField>
+
+<ParamField path="toId" type="string">
+  Console-assigned ID of the destination stage. Use `to` (by name) when authoring manifests.
+</ParamField>
+
+<ParamField path="gates" type="PipelineGate[]">
+  Zero or more promotion gates that must pass before the promotion is allowed to proceed.
+</ParamField>
+
+---
+
+## PipelineGate
+
+Gates enforce promotion policies between stages. Three primary types are supported.
+
+<ParamField path="name" type="string" required>
+  Human-readable name for this gate, displayed in the Console UI and audit logs.
+</ParamField>
+
+<ParamField path="type" type="string" required>
+  Gate type. One of:
+
+  | Value | Behaviour |
+  |---|---|
+  | `APPROVAL` | Blocks promotion until a user explicitly approves in the Console UI. |
+  | `WINDOW` | Allows promotion only within a configured time window (e.g. business hours). |
+  | `JOB` | Runs a Kubernetes Job; promotion proceeds only if the job succeeds. |
+  | `SENTINEL` | Delegates the gate decision to a Plural Sentinel resource. |
+</ParamField>
+
+<ParamField path="clusterRef" type="ObjectReference">
+  Target cluster on which a `JOB` gate's Job will execute.
+</ParamField>
+
+<ParamField path="cluster" type="string">
+  Handle of the target cluster. Use instead of `clusterRef` for a human-readable reference.
+</ParamField>
+
+<ParamField path="sentinelRef" type="ObjectReference">
+  Reference to the `Sentinel` resource used by a `SENTINEL` gate.
+</ParamField>
+
+<ParamField path="spec" type="GateSpec">
+  Detailed configuration for `JOB` gates. Contains a `job` field of type `JobSpec`.
+</ParamField>
+
+### JobSpec
+
+<ParamField path="namespace" type="string" required>
+  Namespace in which the validation Job is created.
+</ParamField>
+
+<ParamField path="containers" type="Container[]">
+  Container definitions for the job. Each entry supports `image`, `args`, `env`, `envFrom`, and `resources`.
+</ParamField>
+
+<ParamField path="serviceAccount" type="string">
+  Kubernetes ServiceAccount to attach to the job pod.
+</ParamField>
+
+<ParamField path="nodeSelector" type="object">
+  Node selector labels used to schedule the job on specific nodes.
+</ParamField>
+
+<ParamField path="tolerations" type="Toleration[]">
+  Standard Kubernetes tolerations for the job pod.
+</ParamField>
+
+<ParamField path="raw" type="JobSpec">
+  Full `batch/v1 JobSpec` for advanced cases where the simplified `containers` approach is insufficient.
+</ParamField>
+
+<ParamField path="resources" type="ContainerResources">
+  Default resource requests and limits applied when `containers` does not specify its own resources.
+</ParamField>
+
+---
+
+## Complete example: staging → production pipeline
+
+The pipeline below promotes an application from `staging` to `production`. The edge carries two gates: an `APPROVAL` gate requiring a human sign-off, and a `JOB` gate that runs the integration test suite.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: Pipeline
+metadata:
+  name: my-app
+  namespace: infra
+spec:
+  stages:
+    - name: staging
+      services:
+        - serviceRef:
+            kind: ServiceDeployment
+            name: my-app-staging
+            namespace: infra
+    - name: production
+      services:
+        - serviceRef:
+            kind: ServiceDeployment
+            name: my-app-production
+            namespace: infra
+          criteria:
+            serviceRef:
+              kind: ServiceDeployment
+              name: my-app-staging
+              namespace: infra
+  edges:
+    - from: staging
+      to: production
+      gates:
+        - name: prod-approval
+          type: APPROVAL
+        - name: integration-tests
+          type: JOB
+          clusterRef:
+            kind: Cluster
+            name: staging-cluster
+            namespace: infra
+          spec:
+            job:
+              namespace: ci
+              serviceAccount: test-runner
+              containers:
+                - image: my-registry/integration-tests:latest
+                  args:
+                    - --suite=smoke
+                  resources:
+                    requests:
+                      cpu: "500m"
+                      memory: "512Mi"
+```
+
+<Tip>
+Use `criteria.serviceRef` in the production stage so that Console knows which upstream service provides the new image tag to promote. Without it the promotion has no source and will not automatically carry changes forward.
+</Tip>

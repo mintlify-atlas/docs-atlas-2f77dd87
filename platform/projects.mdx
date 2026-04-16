@@ -1,0 +1,126 @@
+---
+title: "Projects: multi-tenant resource organization in Console"
+description: "Projects group clusters, services, and stacks under shared access policies, enabling multi-tenant fleet management and scoped ownership in Plural Console."
+---
+
+Projects are the primary multi-tenancy primitive in Plural Console. Each project is an isolated scope that owns a set of clusters, services, and stacks, and carries its own read/write access bindings. This means a team can manage their domain completely — including deploying services, rotating credentials, and running IaC stacks — without ever seeing resources that belong to another team. The default project provides a convenient starting point; additional projects give you the segmentation you need as your fleet grows.
+
+## What projects control
+
+Every resource in Console belongs to exactly one project. When you create a cluster or service, it is associated with a project, and the read/write bindings on that project determine who can see or modify it. Projects support the principle of least privilege: operators get scoped credentials, not god-mode access to the entire fleet.
+
+<CardGroup cols={2}>
+  <Card title="Cluster isolation" icon="server">
+    Clusters belong to a project. Teams only see and manage clusters within their project scope.
+  </Card>
+  <Card title="Service boundaries" icon="arrows-rotate">
+    Service deployments inherit the access model of their parent project automatically.
+  </Card>
+  <Card title="Stack ownership" icon="layer-group">
+    Infrastructure stacks are scoped to a project so IaC runs stay within the right team boundary.
+  </Card>
+  <Card title="Read/write bindings" icon="lock">
+    Fine-grained read and write policies attach directly to the project, applying to every resource it contains.
+  </Card>
+</CardGroup>
+
+## The default project
+
+Plural Console ships with a built-in **default** project. All clusters, services, and stacks created without an explicit project reference are placed in the default project. You can add bindings to the default project to control who has read or write access to it, but you cannot delete it.
+
+<Note>
+  Resources created by the Console's own bootstrap process (the management cluster, the `plrl-deploy-operator` namespace resources) are placed in the default project unless you reconfigure them.
+</Note>
+
+## Creating a project via the UI
+
+<Steps>
+  <Step title="Open Project settings">
+    In the Console UI, navigate to **Settings** → **Project settings**. You will see a list of all existing projects.
+  </Step>
+  <Step title="Create a new project">
+    Click **Create project**. Enter a name and an optional description that explains the team or domain this project covers.
+  </Step>
+  <Step title="Add access bindings">
+    Under **Read bindings** and **Write bindings**, add the users or groups that should have access. You can bind by user email or group name. Read bindings grant visibility; write bindings allow changes.
+  </Step>
+  <Step title="Save and assign resources">
+    Click **Save**. New clusters and services can now be assigned to this project from their creation dialogs.
+  </Step>
+</Steps>
+
+## Creating a project via the Project CRD
+
+You can declare projects using the `Project` custom resource. The controller reconciles the resource against the Console API and reports its Console-assigned ID in `.status.id`.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: Project
+metadata:
+  name: platform-team
+spec:
+  name: platform-team
+  description: "Owns the platform infrastructure clusters and shared services."
+  bindings:
+    read:
+      - userEmail: dev-team@example.com
+      - groupName: developers
+    write:
+      - groupName: platform-engineers
+```
+
+<Tip>
+  `Project` is a cluster-scoped resource — do not set a namespace in its metadata. The controller uses the `.spec.name` field as the display name in the Console API; it does not have to match `metadata.name`, but keeping them aligned avoids confusion.
+</Tip>
+
+### Project CRD field reference
+
+<ParamField path="spec.name" type="string" required>
+  The display name of the project as it appears in the Console UI and API. Must be unique across all projects.
+</ParamField>
+
+<ParamField path="spec.description" type="string">
+  A human-readable explanation of the project's purpose and the resources it manages.
+</ParamField>
+
+<ParamField path="spec.bindings.read" type="Binding[]">
+  List of user or group bindings that grant read access to all resources in this project.
+</ParamField>
+
+<ParamField path="spec.bindings.write" type="Binding[]">
+  List of user or group bindings that grant write access to all resources in this project.
+</ParamField>
+
+<ParamField path="spec.reconciliation" type="object">
+  Optional drift detection and reconciliation interval settings for this resource.
+</ParamField>
+
+### Binding entries
+
+Each entry in a `read` or `write` list is a `Binding` object. Provide exactly one of the following fields per entry:
+
+| Field       | Type   | Description                                      |
+|-------------|--------|--------------------------------------------------|
+| `userEmail` | string | Email address of an individual Console user.     |
+| `groupName` | string | Name of a Console group.                         |
+| `userID`    | string | Internal Console user ID (prefer email instead). |
+| `groupID`   | string | Internal Console group ID (prefer name instead). |
+
+## Verifying project status
+
+After applying the `Project` manifest, confirm the resource reconciled correctly:
+
+```bash
+kubectl get projects
+```
+
+The `ID` column will be populated with the Console API identifier once the controller has synced the resource.
+
+```
+NAME             ID                                     READONLY
+platform-team    01j3abcdef0000000000000000             false
+```
+
+<Warning>
+  If `READONLY` shows `true`, the project was created outside the operator (e.g., through the UI) before the CRD was applied. The operator will manage it in read-only mode. To take full ownership, delete and recreate the project via the CRD.
+</Warning>

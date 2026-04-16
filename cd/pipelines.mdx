@@ -1,0 +1,288 @@
+---
+title: "Deployment pipelines and promotion gates explained"
+description: "Pipelines chain services across environments with promotion gates — approval, time windows, and custom jobs — to safely advance changes to production."
+---
+
+A **Pipeline** in Plural Console models a multi-stage deployment workflow: a directed graph of environments (stages) connected by edges that carry promotion gates. When a new version of a service reaches the `dev` stage and all health criteria are satisfied, the pipeline evaluates the gates on the edge to `staging` — pausing for a human approval, waiting for a deployment window, or running an automated test job — before promoting the change forward. This makes pipelines the right tool for any team that needs more than a single-cluster deploy.
+
+Pipelines are defined declaratively using the `Pipeline` CRD in the management cluster. The Console Go operator reconciles the resource and registers the pipeline with the Console API, which then drives stage progression.
+
+## Key concepts
+
+| Concept | Description |
+|---|---|
+| **Stage** | A logical environment (e.g., `dev`, `staging`, `prod`). Each stage contains one or more `ServiceDeployment` references. |
+| **Edge** | A directed connection from one stage to the next. Carries zero or more gates. |
+| **Gate** | A checkpoint on an edge. All gates must pass before promotion proceeds. |
+| **Promotion criteria** | Optional rules on a stage service that control what triggers promotion — e.g., a specific source service's SHA or a PR automation. |
+
+## Gate types
+
+<CardGroup cols={2}>
+  <Card title="APPROVAL" icon="user-check">
+    Blocks promotion until a Console user with write access to the pipeline manually approves. Use for production deployments that require human sign-off.
+  </Card>
+  <Card title="WINDOW" icon="clock">
+    Restricts promotion to specified time windows (e.g., business hours only). Ensures changes don't land in production during off-hours.
+  </Card>
+  <Card title="JOB" icon="flask">
+    Runs a Kubernetes Job on a target cluster before allowing promotion. Use for integration tests, smoke tests, or security scans that must pass before going to the next stage.
+  </Card>
+  <Card title="SENTINEL" icon="shield">
+    Integrates with a Plural Sentinel resource. The gate waits for the sentinel to report a passing state before promotion proceeds.
+  </Card>
+</CardGroup>
+
+## Pipeline CRD
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: Pipeline
+metadata:
+  name: payments-pipeline
+  namespace: plrl-deploy-operator
+spec:
+  stages:
+    - name: dev
+      services:
+        - serviceRef:
+            kind: ServiceDeployment
+            name: payments-api-dev
+            namespace: plrl-deploy-operator
+
+    - name: staging
+      services:
+        - serviceRef:
+            kind: ServiceDeployment
+            name: payments-api-staging
+            namespace: plrl-deploy-operator
+          # Promotion criteria: promote from dev when its SHA changes.
+          criteria:
+            serviceRef:
+              kind: ServiceDeployment
+              name: payments-api-dev
+              namespace: plrl-deploy-operator
+
+    - name: production
+      services:
+        - serviceRef:
+            kind: ServiceDeployment
+            name: payments-api-prod
+            namespace: plrl-deploy-operator
+          criteria:
+            serviceRef:
+              kind: ServiceDeployment
+              name: payments-api-staging
+              namespace: plrl-deploy-operator
+
+  edges:
+    # dev → staging: runs automated tests before promoting
+    - from: dev
+      to: staging
+      gates:
+        - name: integration-tests
+          type: JOB
+          clusterRef:
+            kind: Cluster
+            name: staging-cluster
+            namespace: plrl-deploy-operator
+          spec:
+            job:
+              namespace: ci
+              containers:
+                - image: ghcr.io/example/test-runner:latest
+                  args:
+                    - "--suite=integration"
+                  env:
+                    - name: TARGET_ENV
+                      value: staging
+                  resources:
+                    requests:
+                      cpu: "500m"
+                      memory: "512Mi"
+
+    # staging → production: requires human approval + time window
+    - from: staging
+      to: production
+      gates:
+        - name: prod-approval
+          type: APPROVAL
+        - name: business-hours
+          type: WINDOW
+```
+
+## Full spec reference
+
+### PipelineStage
+
+<ParamField body="name" type="string" required>
+  Unique name for the stage within this pipeline. Used in edge `from` and `to` fields.
+</ParamField>
+
+<ParamField body="services" type="array">
+  List of `ServiceDeployment` references that belong to this stage. Each entry may include a `criteria` block to control promotion logic.
+</ParamField>
+
+### PipelineStageServicePromotionCriteria
+
+<ParamField body="serviceRef" type="object">
+  Points to the source `ServiceDeployment` whose SHA is used to trigger promotion. When the source service's deployed SHA changes, the Console initiates promotion to this stage.
+</ParamField>
+
+<ParamField body="prAutomationRef" type="object">
+  Points to a `PrAutomation` resource. Promotion is triggered via an automated pull request rather than a direct SHA match. Useful for GitOps workflows where promoting means opening a PR to update a values file.
+</ParamField>
+
+<ParamField body="secrets" type="array[string]">
+  Secret names to copy from the source stage's service into the destination stage's service during promotion.
+</ParamField>
+
+<ParamField body="ai" type="object">
+  Enables AI-assisted promotion. The Console generates a pull request using the configured `prompt`, which is rendered with Liquid templating against the promotion context.
+</ParamField>
+
+### PipelineEdge
+
+<ParamField body="from" type="string">
+  Name of the source stage.
+</ParamField>
+
+<ParamField body="to" type="string">
+  Name of the destination stage.
+</ParamField>
+
+<ParamField body="gates" type="array">
+  List of gates to evaluate before allowing promotion along this edge. All gates must pass.
+</ParamField>
+
+### PipelineGate
+
+<ParamField body="name" type="string" required>
+  Display name for this gate, shown in the Console pipeline UI.
+</ParamField>
+
+<ParamField body="type" type="string" required>
+  One of `APPROVAL`, `WINDOW`, `JOB`, or `SENTINEL`.
+</ParamField>
+
+<ParamField body="clusterRef" type="object">
+  For `JOB` and `SENTINEL` gates: the cluster where the job or sentinel runs. Can also be expressed as a cluster handle via the `cluster` field.
+</ParamField>
+
+<ParamField body="spec.job" type="object">
+  For `JOB` gates: defines the Kubernetes Job to execute. Supports inline container definitions or a raw `batchv1.JobSpec`.
+</ParamField>
+
+## Complete end-to-end example
+
+The following pipeline models a three-environment promotion path for a web API, combining automated testing with manual production approval.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: Pipeline
+metadata:
+  name: web-api-pipeline
+  namespace: plrl-deploy-operator
+spec:
+  stages:
+    - name: dev
+      services:
+        - serviceRef:
+            kind: ServiceDeployment
+            name: web-api-dev
+            namespace: plrl-deploy-operator
+
+    - name: staging
+      services:
+        - serviceRef:
+            kind: ServiceDeployment
+            name: web-api-staging
+            namespace: plrl-deploy-operator
+          criteria:
+            serviceRef:
+              kind: ServiceDeployment
+              name: web-api-dev
+              namespace: plrl-deploy-operator
+
+    - name: production
+      services:
+        - serviceRef:
+            kind: ServiceDeployment
+            name: web-api-prod
+            namespace: plrl-deploy-operator
+          criteria:
+            serviceRef:
+              kind: ServiceDeployment
+              name: web-api-staging
+              namespace: plrl-deploy-operator
+
+  edges:
+    - from: dev
+      to: staging
+      gates:
+        - name: e2e-tests
+          type: JOB
+          cluster: staging    # using cluster handle
+          spec:
+            job:
+              namespace: ci
+              serviceAccount: test-runner
+              containers:
+                - image: ghcr.io/myorg/e2e-runner:latest
+                  args: ["--env=staging", "--suite=smoke"]
+                  resources:
+                    requests:
+                      cpu: "250m"
+                      memory: "256Mi"
+
+    - from: staging
+      to: production
+      gates:
+        - name: security-scan
+          type: JOB
+          cluster: staging
+          spec:
+            job:
+              namespace: ci
+              containers:
+                - image: ghcr.io/myorg/trivy-runner:latest
+                  args: ["--severity=CRITICAL,HIGH"]
+        - name: prod-approval
+          type: APPROVAL
+        - name: deploy-window
+          type: WINDOW
+
+  bindings:
+    write:
+      - groupName: platform-admins
+    read:
+      - groupName: all-engineers
+```
+
+<Note>
+  Pipeline edges are evaluated in order. If a `JOB` gate fails, the pipeline halts at that edge and surfaces the job logs in the Console UI for triage.
+</Note>
+
+## AI-assisted promotion
+
+For teams practicing continuous delivery, the `ai` criteria option generates a pull request automatically when a promotion is triggered, using an LLM to compose the diff description and PR body.
+
+```yaml
+criteria:
+  prAutomationRef:
+    kind: PrAutomation
+    name: update-image-tag
+    namespace: plrl-deploy-operator
+  repository: myorg/platform-gitops
+  ai:
+    enabled: true
+    prompt: |
+      Summarize the changes being promoted from staging to production
+      for the web-api service. Include the new image tag and any
+      notable configuration changes.
+    title: "chore: promote web-api {{ .SHA | truncate 8 }} to production"
+```
+
+<Tip>
+  The AI promotion feature requires an LLM provider to be configured in the Console deployment settings. See the AI & Observability section for setup instructions.
+</Tip>

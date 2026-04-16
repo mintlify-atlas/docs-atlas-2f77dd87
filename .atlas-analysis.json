@@ -1,0 +1,120 @@
+{
+  "projectType": "saas",
+  "projectName": "Plural Console",
+  "projectDescription": "An all-in-one Kubernetes control plane for fleet-scale continuous deployment, IaC management, AI-powered insights, and self-service DevOps workflows.",
+  "theme": "aspen",
+  "primaryColor": "#8c9494",
+  "lightColor": "#24242c",
+  "darkColor": "#e1e1e2",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Continuous Deployment",
+            "pages": [
+              "cd/overview",
+              "cd/clusters",
+              "cd/services",
+              "cd/pipelines",
+              "cd/global-services"
+            ]
+          },
+          {
+            "group": "Infrastructure Stacks",
+            "pages": [
+              "stacks/overview",
+              "stacks/terraform",
+              "stacks/pr-automation"
+            ]
+          },
+          {
+            "group": "AI & Observability",
+            "pages": [
+              "ai/overview",
+              "ai/insights",
+              "observability/cost-management",
+              "observability/notifications"
+            ]
+          },
+          {
+            "group": "Platform Management",
+            "pages": [
+              "platform/projects",
+              "platform/access-control",
+              "platform/settings"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "CRD Reference",
+        "groups": [
+          {
+            "group": "Core Resources",
+            "pages": [
+              "crd/cluster",
+              "crd/service-deployment",
+              "crd/git-repository",
+              "crd/helm-repository"
+            ]
+          },
+          {
+            "group": "Pipelines & Automation",
+            "pages": [
+              "crd/pipeline",
+              "crd/infrastructure-stack",
+              "crd/pr-automation",
+              "crd/global-service"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "crd/deployment-settings",
+              "crd/notification-router",
+              "crd/observability-provider"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Fleet-scale Continuous Deployment with GitOps (sharded git/Helm caches via Erlang)",
+    "Kubernetes CRD-based operator for declarative service and cluster management",
+    "Infrastructure as Code execution (Terraform/Pulumi) with fine-grained RBAC",
+    "PR Automation for self-service workflows and templated pull requests",
+    "Multi-stage deployment pipelines with promotion gates",
+    "AI-powered infrastructure insights, anomaly detection, and chatbot assistant",
+    "Cost management and observability integration across clusters",
+    "Notification routing to Slack, Teams, and email by event or resource",
+    "Helm chart deployment with Plural Cloud or self-hosted on any Kubernetes cluster"
+  ],
+  "publicApiSurface": [
+    "GraphQL API: deployments, clusters, services, pipelines, stacks, AI, notifications",
+    "CRD: Cluster (deployments.plural.sh/v1alpha1)",
+    "CRD: ServiceDeployment (deployments.plural.sh/v1alpha1)",
+    "CRD: GitRepository (deployments.plural.sh/v1alpha1)",
+    "CRD: HelmRepository (deployments.plural.sh/v1alpha1)",
+    "CRD: Pipeline (deployments.plural.sh/v1alpha1)",
+    "CRD: InfrastructureStack (deployments.plural.sh/v1alpha1)",
+    "CRD: PrAutomation (deployments.plural.sh/v1alpha1)",
+    "CRD: GlobalService (deployments.plural.sh/v1alpha1)",
+    "CRD: DeploymentSettings (deployments.plural.sh/v1alpha1)",
+    "CRD: NotificationRouter (deployments.plural.sh/v1alpha1)",
+    "CRD: ObservabilityProvider (deployments.plural.sh/v1alpha1)",
+    "CRD: ManagedNamespace (deployments.plural.sh/v1alpha1)",
+    "CRD: ScmConnection (deployments.plural.sh/v1alpha1)",
+    "Helm Chart: charts/console (self-hosted deployment)"
+  ]
+}

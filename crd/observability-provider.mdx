@@ -1,0 +1,143 @@
+---
+title: "ObservabilityProvider CRD: connect metrics and logs"
+description: "Integrate Datadog or New Relic with Plural Console to monitor infrastructure stacks and gate deployments on real-time observability signals."
+---
+
+`ObservabilityProvider` registers an external monitoring platform with the Plural Console so that resources such as `InfrastructureStack` can query live metrics and make decisions — for example, cancelling a stack run when a Datadog monitor is in an alert state. Each provider instance stores the provider type (`DATADOG` or `NEWRELIC`) and a reference to a Kubernetes Secret that holds the API credentials, keeping sensitive keys out of the resource spec.
+
+<Note>
+`ObservabilityProvider` is a Namespaced resource. The credentials Secret must
+exist in the same namespace as the provider (or you must supply the full
+namespace in the `SecretReference`).
+</Note>
+
+## Spec fields
+
+<ParamField path="name" type="string">
+  Display name used in the Console API. Defaults to `metadata.name` when
+  omitted, which is the recommended approach for most deployments.
+</ParamField>
+
+<ParamField path="type" type="enum" required>
+  The external observability platform to connect to. Accepted values:
+
+  | Value | Platform |
+  |---|---|
+  | `DATADOG` | Datadog — cloud monitoring and alerting |
+  | `NEWRELIC` | New Relic — application performance monitoring |
+</ParamField>
+
+<ParamField path="credentials" type="ObservabilityProviderCredentials">
+  Authentication credentials for the selected provider. Populate the sub-field
+  that matches `type`; leave the other sub-fields empty.
+
+  <ParamField path="credentials.datadog" type="SecretReference">
+    Reference to a Kubernetes Secret containing Datadog credentials. The Secret
+    must have **two keys**:
+
+    | Key | Description |
+    |---|---|
+    | `apiKey` | Datadog API key for authentication |
+    | `appKey` | Datadog application key for extended API access |
+
+    Provide `name` and optionally `namespace` to identify the Secret.
+  </ParamField>
+
+  <ParamField path="credentials.newrelic" type="SecretReference">
+    Reference to a Kubernetes Secret containing New Relic credentials. The
+    Secret must have **one key**:
+
+    | Key | Description |
+    |---|---|
+    | `apiKey` | New Relic API key for authentication and data access |
+
+    Provide `name` and optionally `namespace` to identify the Secret.
+  </ParamField>
+</ParamField>
+
+<ParamField path="reconciliation" type="Reconciliation">
+  Controls how often the controller checks for drift between this resource and
+  the Console API state.
+</ParamField>
+
+## Creating credential secrets
+
+Before applying an `ObservabilityProvider` manifest, create the backing
+Secret that holds your API keys.
+
+**Datadog:**
+```bash
+kubectl create secret generic datadog-api-credentials \
+  --namespace plrl-deploy-operator \
+  --from-literal=apiKey=<your-datadog-api-key> \
+  --from-literal=appKey=<your-datadog-app-key>
+```
+
+**New Relic:**
+```bash
+kubectl create secret generic newrelic-api-credentials \
+  --namespace plrl-deploy-operator \
+  --from-literal=apiKey=<your-newrelic-api-key>
+```
+
+## Examples
+
+### Datadog provider
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: ObservabilityProvider
+metadata:
+  name: datadog-prod
+  namespace: plrl-deploy-operator
+spec:
+  type: DATADOG
+  credentials:
+    datadog:
+      name: datadog-api-credentials
+      namespace: plrl-deploy-operator
+```
+
+### New Relic provider
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: ObservabilityProvider
+metadata:
+  name: newrelic-prod
+  namespace: plrl-deploy-operator
+spec:
+  type: NEWRELIC
+  credentials:
+    newrelic:
+      name: newrelic-api-credentials
+      namespace: plrl-deploy-operator
+```
+
+### Using an `ObservabilityProvider` in an `InfrastructureStack`
+
+Once registered, reference the provider by name in an `InfrastructureStack` to
+gate stack runs on live observability signals. Each entry in `observableMetrics`
+requires an `identifier` (a provider-specific metric query string) and an
+`observabilityProviderRef` pointing to the registered provider:
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: InfrastructureStack
+metadata:
+  name: my-infra-stack
+  namespace: plrl-deploy-operator
+spec:
+  # ... other stack fields ...
+  observableMetrics:
+    - identifier: "avg:system.cpu.user{env:production}"
+      observabilityProviderRef:
+        name: datadog-prod
+        namespace: plrl-deploy-operator
+```
+
+<Tip>
+Keep one `ObservabilityProvider` per monitoring account. If you have separate
+Datadog organizations for staging and production, create two distinct providers
+(e.g. `datadog-staging` and `datadog-prod`) with their respective secrets.
+</Tip>

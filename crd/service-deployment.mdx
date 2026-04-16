@@ -1,0 +1,300 @@
+---
+title: "ServiceDeployment CRD reference (deployments.plural.sh)"
+description: "Reference for the ServiceDeployment custom resource — deploy Helm charts, Kustomize overlays, or raw YAML to any Plural-managed cluster via GitOps."
+---
+
+A `ServiceDeployment` is the primary unit of delivery in Plural's GitOps model. Each resource links a source — a Git folder, a Helm chart, or a Kustomize base — to a target cluster and namespace, then keeps those manifests continuously synchronized. The Plural deploy operator watches the referenced Git repository, renders the manifests using the configured engine, and applies them to the destination cluster. Full audit history, drift detection, and dependency ordering are tracked automatically.
+
+**API group / version:** `deployments.plural.sh/v1alpha1`  
+**Scope:** Namespaced
+
+## Examples
+
+### Helm chart from a Helm repository
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: ServiceDeployment
+metadata:
+  name: ingress-nginx
+  namespace: plrl-deploy-operator
+spec:
+  namespace: ingress-nginx
+  clusterRef:
+    kind: Cluster
+    name: prod-us-east
+    namespace: plrl-deploy-operator
+  helm:
+    chart: ingress-nginx
+    version: "4.10.0"
+    repository:
+      name: ingress-nginx
+      namespace: plrl-deploy-operator
+    values:
+      controller:
+        replicaCount: 2
+```
+
+### Raw manifests from a Git repository
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: ServiceDeployment
+metadata:
+  name: my-app
+  namespace: plrl-deploy-operator
+spec:
+  namespace: my-app
+  clusterRef:
+    kind: Cluster
+    name: prod-us-east
+    namespace: plrl-deploy-operator
+  repositoryRef:
+    kind: GitRepository
+    name: my-org-repo
+    namespace: plrl-deploy-operator
+  git:
+    folder: services/my-app
+    ref: main
+  syncConfig:
+    createNamespace: true
+```
+
+### Kustomize overlay
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: ServiceDeployment
+metadata:
+  name: my-app-prod
+  namespace: plrl-deploy-operator
+spec:
+  namespace: my-app
+  clusterRef:
+    kind: Cluster
+    name: prod-us-east
+    namespace: plrl-deploy-operator
+  repositoryRef:
+    kind: GitRepository
+    name: my-org-repo
+    namespace: plrl-deploy-operator
+  git:
+    folder: services/my-app
+    ref: main
+  kustomize:
+    path: overlays/production
+```
+
+## Spec fields
+
+<ParamField path="name" type="string">
+  Display name of the service in the Console. Defaults to `metadata.name` when omitted.
+</ParamField>
+
+<ParamField path="namespace" type="string">
+  The Kubernetes namespace on the target cluster where resources will be deployed. Defaults to the `ServiceDeployment` namespace when omitted.
+</ParamField>
+
+<ParamField path="clusterRef" type="ObjectReference">
+  Reference to the `Cluster` resource that is the deployment target. Mutually exclusive with `cluster` (handle string). Set `name`, `namespace`, and `kind: Cluster`.
+</ParamField>
+
+<ParamField path="cluster" type="string">
+  The handle of the target cluster. Mutually exclusive with `clusterRef`. Prefer `clusterRef` for explicit references.
+</ParamField>
+
+<ParamField path="repositoryRef" type="ObjectReference">
+  Reference to the `GitRepository` CRD providing the source repository. Required when using `git` or `kustomize`.
+</ParamField>
+
+<ParamField path="git" type="GitRef">
+  Selects a folder and Git ref within the referenced repository. See [GitRef](#gitref) below.
+</ParamField>
+
+<ParamField path="helm" type="ServiceHelm">
+  Helm chart configuration. See [ServiceHelm](#servicehelm) below.
+</ParamField>
+
+<ParamField path="kustomize" type="ServiceKustomize">
+  Kustomize configuration. See [ServiceKustomize](#servicekustomize) below.
+</ParamField>
+
+<ParamField path="syncConfig" type="SyncConfigAttributes">
+  Advanced synchronization settings. See [SyncConfigAttributes](#syncconfigattributes) below.
+</ParamField>
+
+<ParamField path="configurationRef" type="SecretReference">
+  Reference to a Kubernetes `Secret` whose keys are injected as template variables during manifest rendering.
+</ParamField>
+
+<ParamField path="configuration" type="map[string]string">
+  Non-secret key-value pairs for lightweight Liquid template variable injection.
+</ParamField>
+
+<ParamField path="bindings" type="Bindings">
+  RBAC policy controlling who can read or write this service through the Console.
+</ParamField>
+
+<ParamField path="dependencies" type="ServiceDependency array">
+  Names of other services on the same cluster that must be healthy before this service is deployed.
+</ParamField>
+
+<ParamField path="protect" type="boolean">
+  When `true`, prevents accidental deletion of this service via the Console API or UI.
+</ParamField>
+
+<ParamField path="detach" type="boolean">
+  When `true`, the Console record is detached (not deleted) when this `ServiceDeployment` is removed from the cluster.
+</ParamField>
+
+<ParamField path="templated" type="boolean">
+  Enables Liquid template rendering for raw YAML manifests. Defaults to `true`.
+</ParamField>
+
+<ParamField path="contexts" type="string array">
+  Names of `ServiceContext` resources to inject additional configuration values during rendering.
+</ParamField>
+
+<ParamField path="imports" type="ServiceImport array">
+  References to `InfrastructureStack` resources whose outputs are imported as template variables.
+</ParamField>
+
+<ParamField path="sources" type="Source array">
+  Additional `GitRepository` sources for multi-source deployments. Each source mounts into a subdirectory of the final manifest tarball.
+</ParamField>
+
+<ParamField path="renderers" type="Renderer array">
+  Explicit renderer declarations for multi-path deployments. Each renderer applies Helm, Kustomize, or raw processing to a subdirectory.
+</ParamField>
+
+<ParamField path="flowRef" type="ObjectReference">
+  Links this service to a `Flow` resource for application-level grouping in the Console UI.
+</ParamField>
+
+<ParamField path="reconciliation" type="Reconciliation">
+  Drift detection interval. See [Reconciliation](/crd/cluster#reconciliation).
+</ParamField>
+
+### GitRef
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `folder` | string | yes | Path within the repository where manifests live. |
+| `ref` | string | yes | Branch name, tag, or commit SHA to deploy. |
+| `files` | string array | no | Extra files to include alongside the folder contents. |
+| `url` | string | no | Override the repository URL (uses `repositoryRef` URL by default). |
+
+### ServiceHelm
+
+<ParamField path="helm.chart" type="string">
+  Name of the Helm chart to deploy.
+</ParamField>
+
+<ParamField path="helm.version" type="string">
+  Chart version to deploy, e.g. `4.10.0`.
+</ParamField>
+
+<ParamField path="helm.repository" type="NamespacedName">
+  Reference to a Plural Console `HelmRepository` CRD resource by `name` / `namespace`. Use `helm.url` for a direct URL instead.
+</ParamField>
+
+<ParamField path="helm.repositoryRef" type="ObjectReference">
+  Reference to a `GitRepository` CRD to use as the chart source (multi-source).
+</ParamField>
+
+<ParamField path="helm.release" type="string">
+  Override the Helm release name. Defaults to the service name.
+</ParamField>
+
+<ParamField path="helm.values" type="RawExtension">
+  Inline Helm values as an arbitrary YAML object.
+</ParamField>
+
+<ParamField path="helm.valuesFiles" type="string array">
+  Relative paths to values files within the source repository.
+</ParamField>
+
+<ParamField path="helm.valuesFrom" type="SecretReference">
+  Kubernetes `Secret` whose YAML-valued keys are merged as values files.
+</ParamField>
+
+<ParamField path="helm.valuesConfigMapRef" type="ConfigMapKeySelector">
+  Kubernetes `ConfigMap` key containing a YAML values file.
+</ParamField>
+
+<ParamField path="helm.git" type="GitRef">
+  Locates the chart inside a Git repository (alternative to `repository`).
+</ParamField>
+
+<ParamField path="helm.url" type="string">
+  Direct Helm repository URL to pull the chart from.
+</ParamField>
+
+<ParamField path="helm.ignoreHooks" type="boolean">
+  Skip all Helm hooks during apply.
+</ParamField>
+
+<ParamField path="helm.ignoreCrds" type="boolean">
+  Skip CRDs in the chart's `/crds` folder.
+</ParamField>
+
+<ParamField path="helm.luaScript" type="string">
+  Inline Lua script that returns a table with `values` and/or `valuesFiles` keys for dynamic value generation.
+</ParamField>
+
+<ParamField path="helm.luaFile" type="string">
+  Path to a Lua file (relative to the Git folder) used to generate Helm values dynamically.
+</ParamField>
+
+<ParamField path="helm.luaFolder" type="string">
+  Folder of Lua files included in the final Lua script execution environment.
+</ParamField>
+
+<ParamField path="helm.kustomizePostrender" type="string">
+  Path to a `kustomization.yaml` applied as a post-renderer after Helm template rendering.
+</ParamField>
+
+### ServiceKustomize
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | yes | Path to the base `kustomization.yaml` relative to the Git folder. |
+| `enableHelm` | boolean | no | Inflate Helm charts referenced within the Kustomize base. |
+| `envsubst` | boolean | no | Apply `envsubst` variable replacement using the service's attached configuration. |
+
+### SyncConfigAttributes
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `createNamespace` | boolean | `true` | Auto-create the target namespace if it does not exist. |
+| `deleteNamespace` | boolean | `false` | Delete the namespace when the service is deleted. |
+| `enforceNamespace` | boolean | `false` | Force all resources into the service namespace. |
+| `requireOwnership` | boolean | `true` | Fail if any resource is already owned by another service. |
+| `labels` | map[string]string | — | Labels applied to the auto-created namespace. |
+| `annotations` | map[string]string | — | Annotations applied to the auto-created namespace. |
+| `diffNormalizers` | DiffNormalizer array | — | JSON pointer rules that control how drift is detected for specific resources. |
+
+## Status fields
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | Console-assigned UUID for this service. |
+| `sha` | string | SHA of the last applied configuration. |
+| `readonly` | boolean | `true` when the object is managed externally (imported from Console). |
+| `conditions` | Condition array | Standard Kubernetes conditions. The `Ready` condition reflects overall sync state. |
+| `errors` | ServiceError array | Any errors from the most recent reconciliation cycle (`source` and `message`). |
+| `components` | ServiceComponent array | Per-resource status: `name`, `kind`, `namespace`, `state` (RUNNING/PENDING/FAILED), `synced`. |
+
+## Common patterns
+
+### Pinning a chart version in CI
+
+Set `helm.version` explicitly and update it via a PR when upgrading. Combine with `protect: true` on production services to prevent accidental manual deletions.
+
+### Multi-source deployments
+
+Use `sources` alongside the primary `repositoryRef` / `git` to compose manifests from multiple repositories. Each `Source` entry specifies its own `repositoryRef`, `git` ref, and a `path` subdirectory inside the final bundle.
+
+<Tip>
+Set `syncConfig.createNamespace: true` (the default) and `syncConfig.deleteNamespace: true` together to get fully lifecycle-managed namespaces that are cleaned up when the service is deleted.
+</Tip>

@@ -1,0 +1,150 @@
+---
+title: "AI-powered infrastructure insights and analysis"
+description: "Plural Console analyses failing services, stacks, clusters, and alerts and attaches plain-language AI insights to help you diagnose problems faster."
+---
+
+When AI is enabled, Plural Console runs a continuous background process that examines Kubernetes resources in degraded or failed states and generates concise, actionable explanations. Each explanation — called an `AiInsight` — is attached directly to the affected resource and visible in the Console UI. The system is designed to work silently in the background: you do not need to trigger analysis manually, and insights are refreshed on a configurable schedule so they stay relevant as cluster state evolves.
+
+## How insights are generated
+
+The analysis pipeline is driven by a set of cron jobs that each target a specific resource type. Every job streams resources in batches, invokes the configured LLM provider, and persists the result as an `AiInsight` record linked to that resource.
+
+| Resource | Trigger condition |
+| --- | --- |
+| Services | Status is `failed` or `stale` |
+| Stacks | Status is `failed` |
+| Clusters | Has components with insight data |
+| Alerts | Alert is currently firing |
+
+The LLM is given a structured prompt that includes the resource's Kubernetes events, status conditions, pod logs (where available), and Plural-specific context about the GitOps model. The system prompt instructs the model to act as a seasoned DevOps engineer and produce a plain-language explanation suitable for users who may not be Kubernetes experts.
+
+<Note>
+  Insight generation only runs when `ai.enabled: true` is set in `DeploymentSettings`. If AI is disabled, the cron jobs become no-ops and no LLM calls are made.
+</Note>
+
+## Configuring analysis rates
+
+By default, the insight engine uses its built-in schedule. You can override it with the `analysisRates` block to balance freshness against inference cost:
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: DeploymentSettings
+metadata:
+  name: global
+  namespace: plrl-deploy-operator
+spec:
+  ai:
+    enabled: true
+    provider: OPENAI
+    openAI:
+      model: "gpt-4o"
+      tokenSecretRef:
+        name: openai-secret
+        key: token
+    analysisRates:
+      fast: "30m"   # re-analyse when the resource has materially changed
+      slow: "4h"    # re-analyse stable resources less frequently
+```
+
+<ParamField body="analysisRates.fast" type="duration">
+  How often to re-run analysis when the resource's observed state has changed since the last insight. Use a shorter interval (e.g. `30m`) to catch regressions quickly. Example values: `15m`, `1h`.
+</ParamField>
+
+<ParamField body="analysisRates.slow" type="duration">
+  How often to re-run analysis when the resource has not changed. A longer interval (e.g. `4h`) reduces token consumption for stable resources. Example values: `2h`, `6h`, `24h`.
+</ParamField>
+
+<Tip>
+  Start with `fast: 1h` and `slow: 6h` and adjust based on your LLM usage metrics. Resources in a terminal failed state will not benefit from frequent re-analysis, so a slow rate of several hours is usually sufficient.
+</Tip>
+
+## The AI chatbot
+
+The built-in chatbot assistant is accessible from the **AI** section of the Console UI. It provides an interactive interface for asking questions about your infrastructure in natural language.
+
+### What the chatbot can answer
+
+The assistant has read access to live cluster data and can help with:
+
+- **Failure diagnosis** — "Why is my `payments` service in a failed state?"
+- **Event investigation** — "What Kubernetes events fired in the `production` cluster in the last hour?"
+- **GitOps guidance** — "How should I structure an `InfrastructureStack` for this Terraform module?"
+- **Insight summaries** — "Give me a summary of all current AI insights across my clusters."
+- **PR automation** — When configured with an SCM connection, the assistant can open pull requests to apply recommended changes directly.
+
+### Connecting the chatbot to cluster state
+
+The chatbot is backed by the same provider configured in `DeploymentSettings`. It uses tool-calling to fetch live data from the Plural API rather than relying solely on its training data. You can optionally configure a separate `toolProvider` optimised for function-calling tasks:
+
+```yaml
+spec:
+  ai:
+    enabled: true
+    provider: ANTHROPIC
+    toolProvider: OPENAI        # use GPT-4o for tool calls
+    anthropic:
+      model: "claude-3-5-sonnet-latest"
+      tokenSecretRef:
+        name: anthropic-secret
+        key: token
+    openAI:
+      model: "gpt-4o"
+      tokenSecretRef:
+        name: openai-secret
+        key: token
+    tools:
+      createPr:
+        scmConnectionRef:
+          name: github-connection
+          namespace: plrl-deploy-operator
+```
+
+<Info>
+  Chat threads are automatically summarised and pruned by a background job. Long-running conversations are rolled up into a compact summary so the context window remains manageable without losing important history.
+</Info>
+
+## Sentinel monitoring
+
+Sentinels provide continuous, proactive anomaly detection across your fleet. Unlike reactive insights triggered by a resource entering a failed state, sentinels evaluate custom conditions on a schedule and can raise alerts before a resource degrades fully.
+
+### How sentinels work
+
+<Steps>
+  <Step title="Define a sentinel">
+    Create a sentinel that describes the condition to evaluate — for example, a cluster metric threshold or a service health check. Sentinels run as scheduled jobs managed by the Console.
+  </Step>
+  <Step title="Sentinel evaluates the condition">
+    On each run, the sentinel queries the relevant data source and determines whether the condition is healthy or anomalous.
+  </Step>
+  <Step title="AI analysis on anomaly">
+    When an anomaly is detected, the sentinel triggers AI analysis. The LLM receives context about the condition, recent history, and related Kubernetes state, then produces an insight explaining what it found and suggesting next steps.
+  </Step>
+  <Step title="Notification routing">
+    Sentinel insights can be routed to any configured `NotificationSink` using the `alert.insight` or `cluster.insight` event types, so your team is alerted in Slack, Teams, or by email.
+  </Step>
+</Steps>
+
+### Infrastructure research
+
+The **Infrastructure Research** view (accessible from the AI section of the Console) lets you run ad-hoc deep-dives across your clusters. Rather than waiting for a scheduled insight, you can describe a question or hypothesis and the AI will gather relevant data — logs, events, metrics — and produce a structured report. This is particularly useful when debugging intermittent failures that do not persist long enough to trigger the normal insight pipeline.
+
+## Insight lifecycle
+
+<Steps>
+  <Step title="Insight created">
+    The analysis cron runs, calls the LLM, and stores the result as an `AiInsight` linked to the resource.
+  </Step>
+  <Step title="Insight displayed">
+    The insight appears in the Console UI on the resource detail page. A short two-sentence summary is shown by default; the full analysis is available on expand.
+  </Step>
+  <Step title="Insight refreshed">
+    On the next cron cycle, the system checks whether the resource state has changed. If it has, a new insight is generated at the `fast` rate; otherwise, the `slow` rate applies.
+  </Step>
+  <Step title="Insight expired">
+    Stale insights older than the configured expiry window are deleted automatically by the `trim` cron job to keep the database clean.
+  </Step>
+</Steps>
+
+<Warning>
+  Insights reflect the state of your infrastructure at the time of analysis. They are not real-time. For critical incidents, always verify the current resource state in `kubectl` or the Console UI rather than relying solely on a cached insight.
+</Warning>

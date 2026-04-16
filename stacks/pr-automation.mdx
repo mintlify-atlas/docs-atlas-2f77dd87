@@ -1,0 +1,290 @@
+---
+title: "PR automation: self-service templated pull requests"
+description: "Let developers self-serve infrastructure changes via a Console wizard that generates standardized pull requests — no cluster access required."
+---
+
+PR Automation is the mechanism in Plural Console that lets platform teams publish self-service workflows for common infrastructure changes. A `PrAutomation` resource defines the target repository, the files to modify, and a form that end users fill out in the Console UI. When a user submits the form, the Console generates a pull request on their behalf — substituting their inputs into commit messages, YAML overlays, and regex replacements. Developers get a safe, governed path to make configuration changes; platform teams stop being the bottleneck for routine requests.
+
+## What you can automate
+
+PR Automation covers three categories of change:
+
+- **Updates** — modify existing files using regex replacements or YAML overlays (e.g., bump an image tag, change a replica count).
+- **Creates** — generate entirely new files from Go templates (e.g., scaffold a new service or cluster config).
+- **Deletes** — remove files or folders (e.g., deprovision a decommissioned service).
+
+Multiple operations can coexist in a single `PrAutomation`, and each operation can use template variables drawn from the user's form input.
+
+## SCM connections
+
+Before creating a `PrAutomation`, you need an `ScmConnection` that gives Console credentials to create pull requests on your behalf.
+
+<Tabs>
+  <Tab title="GitHub (token)">
+    ```yaml
+    apiVersion: deployments.plural.sh/v1alpha1
+    kind: ScmConnection
+    metadata:
+      name: github-main
+    spec:
+      name: github-main
+      type: GITHUB
+      tokenSecretRef:
+        name: github-pat
+        namespace: infra
+    ```
+
+    The referenced Secret must have a `token` key containing a GitHub personal access token (or fine-grained token) with `repo` and `pull_request` scopes.
+  </Tab>
+  <Tab title="GitHub App">
+    ```yaml
+    apiVersion: deployments.plural.sh/v1alpha1
+    kind: ScmConnection
+    metadata:
+      name: github-app
+    spec:
+      name: github-app
+      type: GITHUB
+      github:
+        appId: "12345"
+        installationId: "67890"
+        privateKeyRef:
+          name: github-app-key
+          key: private-key.pem
+    ```
+  </Tab>
+  <Tab title="GitLab">
+    ```yaml
+    apiVersion: deployments.plural.sh/v1alpha1
+    kind: ScmConnection
+    metadata:
+      name: gitlab-main
+    spec:
+      name: gitlab-main
+      type: GITLAB
+      tokenSecretRef:
+        name: gitlab-pat
+        namespace: infra
+    ```
+  </Tab>
+  <Tab title="Azure DevOps">
+    ```yaml
+    apiVersion: deployments.plural.sh/v1alpha1
+    kind: ScmConnection
+    metadata:
+      name: azure-devops
+    spec:
+      name: azure-devops
+      type: AZURE_DEVOPS
+      azure:
+        username: svc-account@myorg.com
+        organization: my-org
+        project: platform
+      tokenSecretRef:
+        name: azure-pat
+        namespace: infra
+    ```
+  </Tab>
+</Tabs>
+
+Supported SCM providers: `GITHUB`, `GITLAB`, `BITBUCKET`, `AZURE_DEVOPS`, `BITBUCKET_DATACENTER`.
+
+## A complete PrAutomation example
+
+The following example automates image tag bumps for a service's Helm values file. A developer opens the wizard, picks a new image tag, and the Console opens a PR that updates the value in `helm/my-service/values.yaml`.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: PrAutomation
+metadata:
+  name: bump-image-tag
+spec:
+  name: Bump image tag for my-service
+  documentation: |
+    Opens a pull request that updates the container image tag for my-service.
+    Use this automation to promote a new build to the staging environment.
+  scmConnectionRef:
+    kind: ScmConnection
+    name: github-main
+  identifier: my-org/infrastructure
+  branch: main
+  branchPrefix: bump-image-
+  title: "chore: bump my-service image to {{ context.tag }}"
+  message: |
+    Automated image tag update via Plural Console PR automation.
+
+    New tag: {{ context.tag }}
+    Requested by: {{ context.requestedBy }}
+  configuration:
+    - name: tag
+      type: STRING
+      displayName: Image tag
+      documentation: The new container image tag to deploy (e.g. v1.2.3 or a short commit SHA).
+      placeholder: v1.2.3
+      validation:
+        regex: '^v?\d+\.\d+\.\d+$'
+    - name: requestedBy
+      type: STRING
+      displayName: Requested by
+      documentation: Your name or team, for the PR description.
+      optional: true
+  updates:
+    regexReplacements:
+      - file: helm/my-service/values.yaml
+        regex: '(tag:\s+)[\w.\-]+'
+        replacement: '${1}{{ context.tag }}'
+        templated: true
+  bindings:
+    create:
+      - groupName: developers
+    write:
+      - groupName: platform-engineers
+```
+
+### Key fields explained
+
+| Field | Description |
+|---|---|
+| `spec.scmConnectionRef` | References the `ScmConnection` to use for PR creation |
+| `spec.identifier` | Repository in `org/repo` format (or equivalent for other SCMs) |
+| `spec.branch` | Base branch the PR will be created from |
+| `spec.branchPrefix` | Prefix for auto-generated branch names; a random suffix is appended |
+| `spec.title` | PR title template — supports `{{ context.<field> }}` variables |
+| `spec.message` | Commit message template |
+| `spec.configuration` | Form fields shown in the Console wizard |
+| `spec.updates` | Regex and YAML overlay operations to perform on existing files |
+| `spec.creates` | File templates to generate and add to the repository |
+| `spec.deletes` | Files and folders to remove |
+
+## Template variables
+
+Both `spec.title` and `spec.message` support Go template syntax. User inputs from `spec.configuration` are available as `{{ context.<name> }}`. For example, if you define a configuration field named `tag`, reference it as `{{ context.tag }}`.
+
+The same syntax works in `regexReplacements` and `yamlOverlays` when `templated: true` is set.
+
+## Update operations
+
+### Regex replacements
+
+Use `spec.updates.regexReplacements` for surgical find-and-replace inside any text file:
+
+```yaml
+updates:
+  regexReplacements:
+    - file: k8s/deployment.yaml
+      regex: '(image:\s+myrepo/myapp:)[\w.\-]+'
+      replacement: '${1}{{ context.tag }}'
+      templated: true
+    - file: .github/release.txt
+      regex: 'CURRENT_VERSION=.*'
+      replacement: 'CURRENT_VERSION={{ context.version }}'
+      templated: true
+```
+
+### YAML overlays
+
+Use `spec.updates.yamlOverlays` to deep-merge a YAML fragment onto an existing YAML file. This is safer than regex for structured data because it preserves comments and key ordering:
+
+```yaml
+updates:
+  yamlOverlays:
+    - file: helm/my-service/values.yaml
+      templated: true
+      listMerge: OVERWRITE
+      yaml: |
+        image:
+          tag: "{{ context.tag }}"
+        replicaCount: {{ context.replicas }}
+```
+
+`listMerge` controls how YAML arrays are merged: `OVERWRITE` replaces the existing list entirely; `APPEND` adds new items.
+
+### Creating new files from templates
+
+Use `spec.creates.templates` to generate new files in the target repository:
+
+```yaml
+creates:
+  templates:
+    - source: templates/service.yaml.tpl
+      destination: services/{{ context.serviceName }}/config.yaml
+      external: false
+```
+
+Set `external: true` and provide a `spec.creates.git` block to pull the template from a different repository than the one being modified.
+
+## Configuration field types
+
+The `spec.configuration` list defines the form that users see in the Console wizard. Each field has a `type` that determines UI rendering and validation:
+
+| Type | UI control | Notes |
+|---|---|---|
+| `STRING` | Text input | Supports `validation.regex` |
+| `INT` | Number input | |
+| `BOOL` | Toggle | |
+| `PASSWORD` | Masked text input | Value is never logged |
+| `ENUM` | Dropdown | Requires `values` list |
+| `CLUSTER` | Cluster picker | Value is a cluster handle |
+| `PROJECT` | Project picker | |
+| `USER` | User picker | |
+| `GROUP` | Group picker | |
+
+### Conditional fields
+
+Show or hide a field based on the value of another field using `condition`:
+
+```yaml
+configuration:
+  - name: environment
+    type: ENUM
+    values: ["staging", "production"]
+  - name: approvalTicket
+    type: STRING
+    displayName: Approval ticket number
+    documentation: Required for production deployments.
+    condition:
+      field: environment
+      operation: EQ
+      value: production
+```
+
+Supported operations: `EQ`, `NOT`, `GT`, `LT`, `GTE`, `LTE`, `PREFIX`, `SUFFIX`.
+
+## The end-user wizard flow
+
+From the end user's perspective, using a PR automation requires no knowledge of Kubernetes or CRDs:
+
+1. Open **Infrastructure → PR Automations** (or a catalog page) in the Console UI.
+2. Click the automation name to open the wizard.
+3. Fill out the form fields defined in `spec.configuration`.
+4. Review the confirmation checklist (if `spec.confirmation` is defined).
+5. Click **Create PR** — the Console opens the pull request and displays a link.
+
+<Info>
+  If `spec.confirmation` is set, users must check all checklist items before the **Create PR** button becomes active. Use this to surface prerequisites like "I have tested this change in a lower environment."
+</Info>
+
+## Access control
+
+Use `spec.bindings` to control who can trigger and manage an automation:
+
+```yaml
+bindings:
+  create:
+    - groupName: developers      # can trigger the automation (open PRs)
+  write:
+    - groupName: platform-leads  # can edit the automation definition
+```
+
+Users not in any bound group will not see the automation in the UI.
+
+## Linking automations to roles and catalogs
+
+Set `spec.role` to declare the intent of an automation. This powers catalog filtering and UI grouping:
+
+```yaml
+spec:
+  role: UPGRADE   # one of CLUSTER, SERVICE, PIPELINE, UPDATE, UPGRADE, COST
+```
+
+Set `spec.catalogRef` to associate the automation with a service catalog entry, making it discoverable alongside the services it manages.

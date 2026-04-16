@@ -1,0 +1,215 @@
+---
+title: "HelmRepository CRD reference for chart sources"
+description: "Reference for the HelmRepository custom resource — register an HTTP or OCI Helm chart repository with the Plural Console for use in ServiceDeployments."
+---
+
+A `HelmRepository` registers a Helm chart repository with the Plural Console so that `ServiceDeployment` resources can reference it as a chart source. The resource supports the full range of repository types — public HTTP repositories, private registries behind basic auth or bearer tokens, and cloud-native OCI registries on AWS ECR, Azure Container Registry, and Google Artifact Registry. The `url` field is immutable once set to prevent breaking services that depend on the repository.
+
+**API group / version:** `deployments.plural.sh/v1alpha1`  
+**Scope:** Namespaced
+
+## Examples
+
+### Public HTTP repository (no authentication)
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: HelmRepository
+metadata:
+  name: ingress-nginx
+  namespace: plrl-deploy-operator
+spec:
+  url: https://kubernetes.github.io/ingress-nginx
+```
+
+### Private repository with basic authentication
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: HelmRepository
+metadata:
+  name: private-harbor
+  namespace: plrl-deploy-operator
+spec:
+  url: https://harbor.my-org.com/chartrepo/myproject
+  provider: BASIC
+  auth:
+    basic:
+      username: robot$my-robot-account
+      passwordSecretKeyRef:
+        name: harbor-credentials
+        key: password
+```
+
+### AWS ECR OCI registry
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: HelmRepository
+metadata:
+  name: my-ecr-charts
+  namespace: plrl-deploy-operator
+spec:
+  url: oci://123456789012.dkr.ecr.us-east-1.amazonaws.com/charts
+  provider: AWS
+  auth:
+    aws:
+      accessKey: AKIAIOSFODNN7EXAMPLE
+      secretAccessKeySecretKeyRef:
+        name: aws-ecr-credentials
+        key: secretAccessKey
+```
+
+### Azure Container Registry (ACR)
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: HelmRepository
+metadata:
+  name: my-acr-charts
+  namespace: plrl-deploy-operator
+spec:
+  url: oci://myregistry.azurecr.io/helm
+  provider: AZURE
+  auth:
+    azure:
+      clientId: "00000000-0000-0000-0000-000000000000"
+      tenantId: "00000000-0000-0000-0000-000000000001"
+      clientSecretSecretKeyRef:
+        name: acr-credentials
+        key: clientSecret
+```
+
+### Google Artifact Registry (GCP)
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: HelmRepository
+metadata:
+  name: my-gar-charts
+  namespace: plrl-deploy-operator
+spec:
+  url: oci://us-docker.pkg.dev/my-project/helm-charts
+  provider: GCP
+  auth:
+    gcp:
+      applicationCredentialsSecretKeyRef:
+        name: gcp-credentials
+        key: service-account.json
+```
+
+## Spec fields
+
+<ParamField path="url" type="string" required>
+  The repository URL. Use `https://` for standard Helm HTTP repositories and `oci://` for OCI registries. **Immutable** after creation.
+</ParamField>
+
+<ParamField path="provider" type="string">
+  The authentication provider to use. Determines which credential type under `auth` is active. One of: `BASIC`, `BEARER`, `AWS`, `AZURE`, `GCP`.
+</ParamField>
+
+<ParamField path="auth" type="HelmRepositoryAuth">
+  Authentication configuration. Only one sub-field should be set, matching the chosen `provider`. See the provider sections below.
+</ParamField>
+
+<ParamField path="reconciliation" type="Reconciliation">
+  Drift detection settings. See [Reconciliation](/crd/cluster#reconciliation).
+</ParamField>
+
+### auth.basic
+
+For `provider: BASIC`. Supports HTTP Basic authentication.
+
+| Field | Type | Description |
+|---|---|---|
+| `username` | string | Username for HTTP Basic authentication. |
+| `passwordSecretKeyRef` | SecretKeySelector | **Preferred.** Reference to a secret key containing the password. |
+| `passwordSecretRef` | SecretReference | Deprecated. Reference to a secret whose entire value is the password. |
+
+### auth.bearer
+
+For `provider: BEARER`. Supports OAuth2 / token-based authentication.
+
+| Field | Type | Description |
+|---|---|---|
+| `tokenSecretKeyRef` | SecretKeySelector | **Preferred.** Reference to a secret key containing the bearer token. |
+| `tokenSecretRef` | SecretReference | Deprecated. Reference to a secret whose entire value is the token. |
+
+### auth.aws
+
+For `provider: AWS`. Supports static credentials and IAM role assumption for Amazon ECR.
+
+| Field | Type | Description |
+|---|---|---|
+| `accessKey` | string | AWS access key ID. |
+| `secretAccessKeySecretKeyRef` | SecretKeySelector | **Preferred.** Reference to a secret key containing the AWS secret access key. |
+| `secretAccessKeySecretRef` | SecretReference | Deprecated. Reference to a secret whose entire value is the secret access key. |
+| `assumeRoleArn` | string | IAM role ARN to assume for repository access (cross-account or role-based auth). |
+
+### auth.azure
+
+For `provider: AZURE`. Supports service principal authentication for Azure Container Registry.
+
+| Field | Type | Description |
+|---|---|---|
+| `clientId` | string | Azure service principal client ID. |
+| `tenantId` | string | Azure Active Directory tenant ID. |
+| `subscriptionId` | string | Azure subscription ID. |
+| `clientSecretSecretKeyRef` | SecretKeySelector | **Preferred.** Reference to a secret key containing the client secret. |
+| `clientSecretSecretRef` | SecretReference | Deprecated. Reference to a secret whose entire value is the client secret. |
+
+### auth.gcp
+
+For `provider: GCP`. Supports service account key authentication for Google Artifact Registry.
+
+| Field | Type | Description |
+|---|---|---|
+| `applicationCredentialsSecretKeyRef` | SecretKeySelector | **Preferred.** Reference to a secret key containing the GCP service account JSON key. |
+| `applicationCredentialsSecretRef` | SecretReference | Deprecated. Reference to a secret whose entire value is the service account JSON. |
+
+<Note>
+For each provider, prefer the `*SecretKeyRef` variant (a `SecretKeySelector` with `name` and `key` fields) over the deprecated `*SecretRef` variant. The `*SecretKeyRef` form lets you store multiple credentials in a single secret with distinct keys.
+</Note>
+
+## Status fields
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | Console-assigned UUID for this repository. |
+| `sha` | string | SHA of the last applied authentication configuration, used for change detection. |
+| `readonly` | boolean | `true` when the object was imported from Console and is managed externally. |
+| `conditions` | Condition array | Standard Kubernetes conditions reflecting sync and error state. |
+
+## Common patterns
+
+### Referencing a HelmRepository from a ServiceDeployment
+
+After creating a `HelmRepository`, reference it from a `ServiceDeployment` using the `helm.repository` field (a `NamespacedName` with `name` and `namespace`):
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: ServiceDeployment
+metadata:
+  name: cert-manager
+  namespace: plrl-deploy-operator
+spec:
+  namespace: cert-manager
+  clusterRef:
+    kind: Cluster
+    name: prod-cluster
+    namespace: plrl-deploy-operator
+  helm:
+    chart: cert-manager
+    version: "v1.14.5"
+    repository:
+      name: jetstack
+      namespace: plrl-deploy-operator
+```
+
+### Credential rotation
+
+Update the referenced `Secret` with the new credentials. The operator detects the SHA change on its next reconciliation cycle and pushes the updated authentication attributes to the Console API.
+
+<Tip>
+Use `kubectl get helmrepository -n plrl-deploy-operator` to list all registered repositories. The `ID` printer column shows the Console-assigned identifier, confirming the resource has synced successfully.
+</Tip>

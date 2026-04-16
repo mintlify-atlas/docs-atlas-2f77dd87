@@ -1,0 +1,189 @@
+---
+title: "Managing Kubernetes clusters in the Plural Console"
+description: "Register and tag clusters as CD targets. The Console tracks health, Kubernetes version, and coordinates service rollouts across your entire fleet."
+---
+
+Clusters are the fundamental deployment targets in Plural Console. Every service, pipeline, and global service ultimately lands on one or more clusters, so registering and organizing your clusters well is the foundation of an effective fleet management strategy. The Console distinguishes between a **management cluster** — which hosts the Console itself and its Go operator — and **workload clusters** — which run your application workloads and are managed by a lightweight deployment operator that phones home to the Console API.
+
+## Management vs. workload clusters
+
+| | Management cluster | Workload cluster |
+|---|---|---|
+| Hosts | Plural Console server and Go operator | Application workloads |
+| Runs | `Cluster`, `ServiceDeployment`, etc. CRDs | [deployment-operator](https://github.com/pluralsh/deployment-operator) |
+| Network | Outbound to SCM/Helm registries | Outbound to Console API only |
+| Typical count | 1 per Console installation | Unlimited |
+
+<Tip>
+  You can run the Console on the same cluster that hosts workloads, but separating them gives you a clean operational boundary and lets you upgrade the management cluster independently.
+</Tip>
+
+## Registering a cluster
+
+<Tabs>
+  <Tab title="Console UI">
+    <Steps>
+      <Step title="Open the Clusters tab">
+        Navigate to **CD** → **Clusters** in the top navigation.
+      </Step>
+      <Step title="Click Register cluster">
+        Click the **Register cluster** button in the top-right corner of the page.
+      </Step>
+      <Step title="Fill in cluster details">
+        Provide a **name** and optional **handle** (a short, URL-friendly identifier). Add key-value **tags** to make the cluster selectable by global services and pipelines.
+      </Step>
+      <Step title="Install the deployment operator">
+        The UI generates a `helm install` command for the `deployment-operator` chart. Run it in the target cluster. The operator establishes an outbound connection to the Console and the cluster appears as healthy in the UI within a few seconds.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Cluster CRD">
+    Apply a `Cluster` resource in the management cluster namespace. The Console Go operator reconciles it and registers the cluster via the API.
+
+    ```yaml
+    apiVersion: deployments.plural.sh/v1alpha1
+    kind: Cluster
+    metadata:
+      name: production-us-east
+      namespace: plrl-deploy-operator
+    spec:
+      handle: prod-us-east
+      tags:
+        env: production
+        region: us-east-1
+        team: platform
+      bindings:
+        read:
+          - groupName: developers
+        write:
+          - groupName: platform-admins
+    ```
+
+    <Note>
+      The `handle` field is a short, human-readable identifier used in cluster references throughout the Console. It must be unique across your fleet.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Cluster spec reference
+
+The `Cluster` CRD is defined in `deployments.plural.sh/v1alpha1`. Below are the fields you will use most often.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: Cluster
+metadata:
+  name: my-cluster
+  namespace: plrl-deploy-operator
+spec:
+  # Short unique identifier for this cluster. Used in service
+  # clusterRef references and GlobalService tag matching.
+  handle: my-cluster
+
+  # Key-value tags for fleet organization and GlobalService targeting.
+  tags:
+    env: staging
+    team: payments
+
+  # Arbitrary JSON metadata for integration with external systems.
+  metadata:
+    costCenter: "eng-platform"
+
+  # RBAC bindings — who can view or manage this cluster in the Console.
+  bindings:
+    read:
+      - groupName: all-engineers
+    write:
+      - groupName: platform-admins
+
+  # Disable AI-generated insights for this cluster.
+  disableAI: false
+
+  # Reconciliation controls how often drift is detected and corrected.
+  reconciliation:
+    interval: 5m
+```
+
+<ParamField body="handle" type="string">
+  Short, unique, human-readable identifier for the cluster. Does not need to match the cloud resource name. Used in `clusterRef` fields on services and pipelines.
+</ParamField>
+
+<ParamField body="tags" type="map[string]string">
+  Key-value pairs for fleet organization. `GlobalService` uses tags to select which clusters receive a service. Also useful for filtering clusters in the Console UI.
+</ParamField>
+
+<ParamField body="metadata" type="object">
+  Arbitrary JSON stored alongside the cluster. Useful for cost attribution, team ownership, or integration with external CMDB systems.
+</ParamField>
+
+<ParamField body="bindings" type="object">
+  RBAC policy. `read` controls who can view the cluster; `write` controls who can modify or delete it. Both accept `groupName` and `userEmail` entries.
+</ParamField>
+
+<ParamField body="disableAI" type="boolean">
+  When `true`, the Console will not generate AI insights for workloads running on this cluster.
+</ParamField>
+
+<ParamField body="reconciliation" type="object">
+  Controls drift detection frequency. Set `interval` to a Go duration string (e.g., `5m`, `1h`).
+</ParamField>
+
+## Cluster status
+
+After the operator reconciles a `Cluster` resource, the status block is populated:
+
+```yaml
+status:
+  id: "01HX..."              # Internal Console ID
+  currentVersion: "1.29.4"  # Kubernetes version reported by the cluster
+  pingedAt: "2025-04-15T14:32:00Z"  # Last successful health check
+  conditions:
+    - type: Ready
+      status: "True"
+```
+
+You can inspect this status at any time:
+
+```bash
+kubectl get cluster production-us-east -n plrl-deploy-operator -o yaml
+```
+
+Or from the CLI:
+
+```bash
+kubectl get clusters.deployments.plural.sh -n plrl-deploy-operator
+```
+
+The `CURRENTVERSION` and `Id` columns are printed automatically because they are defined as `printcolumn` on the CRD.
+
+## Health monitoring
+
+The Console continuously tracks cluster health through the deployment operator's heartbeat. If the operator stops pinging the Console (e.g., the workload cluster is unreachable), the cluster transitions to an unhealthy state and the Console surfaces this in the **Clusters** tab.
+
+Key health signals visible in the UI:
+
+- **Pinged at** — timestamp of the last heartbeat from the deployment operator.
+- **Current version** — Kubernetes server version, updated each heartbeat.
+- **Component health** — aggregate health rolled up from all services deployed to the cluster.
+- **Upgrade insights** — AI-generated analysis of pending Kubernetes version upgrades and API deprecations.
+
+<Warning>
+  If a cluster shows as unhealthy, first verify the `deployment-operator` pod is running in the workload cluster and can reach the Console API endpoint.
+</Warning>
+
+## Tagging strategy
+
+Tags are the primary mechanism for targeting clusters in `GlobalService` and for organizing your fleet in the Console UI. A consistent tagging schema from the start saves significant operational overhead later.
+
+```yaml
+# Recommended baseline tags
+tags:
+  env: production          # production | staging | dev
+  region: eu-west-1        # cloud region
+  team: platform           # owning team
+  distro: eks              # kubernetes distribution
+```
+
+<Tip>
+  Tags are key-value strings. Use lowercase with hyphens for values to keep them easy to type in label selectors.
+</Tip>

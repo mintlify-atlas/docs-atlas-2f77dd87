@@ -1,0 +1,164 @@
+---
+title: "GitRepository CRD: connect Git sources to Console"
+description: "Reference for the GitRepository custom resource — register a Git repo with the Plural Console as a manifest source for ServiceDeployment resources."
+---
+
+A `GitRepository` makes a Git repository available to the Plural Console as a manifest source. Once registered, any number of `ServiceDeployment` resources can reference the same repository via `repositoryRef`, pointing to different folders and branches within it. The Console continuously monitors repository health and reports whether manifests can be pulled (`PULLABLE`) or whether authentication or connectivity has failed (`FAILED`). Repositories are cluster-scoped so they can be shared across all namespaces.
+
+**API group / version:** `deployments.plural.sh/v1alpha1`  
+**Scope:** Cluster
+
+## Examples
+
+### HTTPS repository authenticated via an ScmConnection
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: GitRepository
+metadata:
+  name: my-org-repo
+spec:
+  url: https://github.com/my-org/my-infra.git
+  connectionRef:
+    kind: ScmConnection
+    name: github-connection
+    namespace: plrl-deploy-operator
+```
+
+### SSH repository with credentials in a Secret
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: GitRepository
+metadata:
+  name: my-org-repo-ssh
+spec:
+  url: git@github.com:my-org/my-infra.git
+  credentialsRef:
+    name: my-infra-ssh-credentials
+    namespace: plrl-deploy-operator
+```
+
+The referenced secret should contain keys appropriate to the authentication method:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: my-infra-ssh-credentials
+  namespace: plrl-deploy-operator
+type: Opaque
+stringData:
+  privateKey: |
+    -----BEGIN OPENSSH PRIVATE KEY-----
+    ...
+    -----END OPENSSH PRIVATE KEY-----
+  passphrase: ""       # leave empty if the key has no passphrase
+```
+
+For HTTPS basic-auth repositories, provide `username` and `password` keys instead of `privateKey`.
+
+### Public repository (no authentication)
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: GitRepository
+metadata:
+  name: public-charts
+spec:
+  url: https://github.com/some-org/public-manifests.git
+```
+
+## Spec fields
+
+<ParamField path="url" type="string" required>
+  Full URL of the Git repository. Supports both `https://` and `git@` (SSH) formats. **Immutable** — changing this field after creation is not allowed.
+</ParamField>
+
+<ParamField path="connectionRef" type="ObjectReference">
+  Reference to an `ScmConnection` resource that holds pre-configured credentials for this repository. When set, `credentialsRef` should be omitted. Set `kind`, `name`, and `namespace`.
+</ParamField>
+
+<ParamField path="credentialsRef" type="SecretReference">
+  Reference to a Kubernetes `Secret` containing raw authentication credentials. The Console reads the following keys from the secret:
+
+  | Key | Usage |
+  |---|---|
+  | `privateKey` | SSH private key (PEM-encoded) |
+  | `passphrase` | Passphrase for the SSH private key |
+  | `username` | HTTPS basic-auth username |
+  | `password` | HTTPS basic-auth password |
+</ParamField>
+
+<ParamField path="reconciliation" type="Reconciliation">
+  Controls drift detection frequency. See [Reconciliation](/crd/cluster#reconciliation).
+</ParamField>
+
+<Note>
+`connectionRef` and `credentialsRef` are mutually exclusive. Use `connectionRef` when the same SCM credentials are shared across multiple repositories — this avoids secret duplication and lets you rotate credentials in one place.
+</Note>
+
+## Status fields
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | Console-assigned UUID for this repository. |
+| `sha` | string | SHA of the last applied configuration. |
+| `health` | string | `PULLABLE` when the repository is reachable and credentials are valid; `FAILED` otherwise. |
+| `message` | string | Human-readable detail about the last health transition (populated on failure). |
+| `readonly` | boolean | `true` when the object was imported from Console and is managed externally. |
+| `conditions` | Condition array | Standard Kubernetes conditions. |
+
+## Common patterns
+
+### Sharing one repository across multiple services
+
+Because `GitRepository` is cluster-scoped, a single resource can serve as the source for all services across all namespaces. Create one `GitRepository` per actual repository, then reference it from every `ServiceDeployment`:
+
+```yaml
+# shared source
+apiVersion: deployments.plural.sh/v1alpha1
+kind: GitRepository
+metadata:
+  name: platform-repo
+spec:
+  url: https://github.com/my-org/platform.git
+  connectionRef:
+    kind: ScmConnection
+    name: github-connection
+    namespace: plrl-deploy-operator
+---
+# service that uses it
+apiVersion: deployments.plural.sh/v1alpha1
+kind: ServiceDeployment
+metadata:
+  name: cert-manager
+  namespace: plrl-deploy-operator
+spec:
+  repositoryRef:
+    kind: GitRepository
+    name: platform-repo
+  git:
+    folder: services/cert-manager
+    ref: main
+  clusterRef:
+    kind: Cluster
+    name: prod-cluster
+    namespace: plrl-deploy-operator
+```
+
+### Checking repository health
+
+```bash
+kubectl get gitrepository -o wide
+```
+
+The `Health` printer column shows `PULLABLE` or `FAILED` at a glance. For details on a failed repository, inspect `status.message`:
+
+```bash
+kubectl get gitrepository my-org-repo -o jsonpath='{.status.message}'
+```
+
+<Tip>
+Rotate SSH keys or PATs by updating the referenced `Secret` or `ScmConnection`. The operator detects the change on its next reconciliation cycle and re-tests connectivity, updating `status.health` accordingly.
+</Tip>

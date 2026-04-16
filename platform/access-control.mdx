@@ -1,0 +1,184 @@
+---
+title: "Access control, RBAC, and OIDC in Plural Console"
+description: "Plural Console enforces least-privilege access via read/write bindings, with support for user groups, OIDC SSO, and per-namespace credential overrides."
+---
+
+Plural Console enforces access control through a binding model: every manageable resource — projects, clusters, services, stacks, and global settings — carries explicit `read` and `write` binding lists. A binding is a mapping from a user or group to a permission level. Nothing is open by default. Users see only what they have been granted read access to; they can only make changes to what they have been granted write access to. This model prevents credential sprawl and supports enterprise multi-tenancy without requiring a separate identity system.
+
+## The binding model
+
+Bindings attach directly to resources rather than using a separate roles-and-policies layer. Two permission levels exist:
+
+- **Read** — the user or group can view the resource and its children.
+- **Write** — the user or group can create, update, and delete the resource and its children.
+
+Write access implies read access. Bindings stack: a user might have read access via their individual binding and write access via a group they belong to.
+
+```yaml
+bindings:
+  read:
+    - userEmail: alice@example.com
+    - groupName: developers
+  write:
+    - groupName: platform-engineers
+```
+
+You can attach bindings at multiple levels:
+
+<CardGroup cols={2}>
+  <Card title="Project bindings" icon="folder">
+    Apply to all clusters, services, and stacks within the project. The broadest scope.
+  </Card>
+  <Card title="Cluster bindings" icon="server">
+    Restrict who can view or modify an individual cluster and its workloads.
+  </Card>
+  <Card title="Service bindings" icon="arrows-rotate">
+    Limit write access to a specific service deployment within a cluster.
+  </Card>
+  <Card title="Global settings bindings" icon="gear">
+    Control who can read or modify the `DeploymentSettings` global config resource.
+  </Card>
+</CardGroup>
+
+## User management and groups
+
+Users are provisioned in Console through an invite flow or automatically on first SSO login. Groups let you manage access for a team without binding every individual user to every resource.
+
+<Steps>
+  <Step title="Navigate to user management">
+    Go to **Settings** → **User management**. This page lists all Console users and groups.
+  </Step>
+  <Step title="Create a group">
+    Click **Create group**, give it a name (e.g., `platform-engineers`), and save. Groups can then be referenced by name in any binding.
+  </Step>
+  <Step title="Add users to a group">
+    Select a group, click **Add member**, and search for the user by email. Removing a user from a group immediately revokes the permissions the group granted.
+  </Step>
+  <Step title="Bind the group to a resource">
+    On any project, cluster, or service, open its **Permissions** or **Bindings** tab and add the group name to the appropriate read or write binding list.
+  </Step>
+</Steps>
+
+<Tip>
+  Manage groups via the UI rather than hardcoding user IDs in CRDs. Group membership changes take effect immediately without touching any manifests.
+</Tip>
+
+## Global access policy bindings
+
+The `DeploymentSettings` resource exposes a `bindings` field that controls access to the Console's global configuration and deployment actions. These are configured separately from project-level bindings.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: DeploymentSettings
+metadata:
+  name: global
+  namespace: plrl-deploy-operator
+spec:
+  bindings:
+    read:
+      - groupName: developers
+    write:
+      - groupName: platform-engineers
+    create:
+      - groupName: platform-engineers
+    git:
+      - groupName: platform-engineers
+```
+
+The global settings support additional binding categories beyond `read` and `write`:
+
+| Binding   | Effect                                                                 |
+|-----------|------------------------------------------------------------------------|
+| `read`    | Can view global deployment settings and the Console dashboard.         |
+| `write`   | Can modify global settings, agents, and repository configuration.      |
+| `create`  | Can create new clusters and register new services.                     |
+| `git`     | Can manage Git repository integrations and SSH keys.                   |
+
+## OIDC integration for SSO
+
+Plural Console can act as an OIDC provider, letting external tools authenticate their users against your Console user directory. You define an `OIDCProvider` resource and Console generates a client ID and secret for the external application.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: OIDCProvider
+metadata:
+  name: grafana-sso
+  namespace: plrl-deploy-operator
+spec:
+  name: Grafana SSO
+  description: "Allows Grafana to authenticate users via Console."
+  redirectUris:
+    - https://grafana.example.com/login/generic_oauth
+    - http://localhost:3000/login/generic_oauth
+  credentialsSecretRef:
+    name: grafana-oidc-credentials
+```
+
+Once the controller reconciles the resource, the secret named in `credentialsSecretRef` will contain two keys:
+
+- `clientId` — the OIDC client ID to configure in the external application.
+- `clientSecret` — the OIDC client secret to configure in the external application.
+
+### OIDCProvider field reference
+
+<ParamField path="spec.name" type="string">
+  Display name for this OIDC provider in the Console UI. Defaults to `metadata.name` if not set.
+</ParamField>
+
+<ParamField path="spec.description" type="string">
+  Human-readable description of which application or service this provider is for.
+</ParamField>
+
+<ParamField path="spec.redirectUris" type="string[]">
+  Allowed redirect URIs for the OIDC authorization code flow. Each URI must match exactly during authentication.
+</ParamField>
+
+<ParamField path="spec.credentialsSecretRef" type="LocalObjectReference" required>
+  Name of the Kubernetes Secret (in the same namespace) that will be populated with `clientId` and `clientSecret`.
+</ParamField>
+
+<Note>
+  `OIDCProvider` is namespace-scoped. Create it in the same namespace as your operator (`plrl-deploy-operator` by default). The generated credentials secret is written to the same namespace.
+</Note>
+
+## Namespace credentials for multi-cluster access
+
+By default, the Plural deployment operator uses a single set of credentials to reconcile all resources in every namespace. `NamespaceCredentials` lets you override those credentials on a per-namespace basis, ensuring that GitOps never becomes implicit cluster-admin access for resources it should not own.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NamespaceCredentials
+metadata:
+  name: app-team-creds
+spec:
+  namespaces:
+    - app-team-alpha
+    - app-team-beta
+  secretRef:
+    name: app-team-kubeconfig
+    namespace: plrl-deploy-operator
+```
+
+The secret referenced by `secretRef` should contain the credentials (e.g., a kubeconfig or service account token) that the operator will use when reconciling resources inside the listed namespaces.
+
+<Warning>
+  `NamespaceCredentials` is a cluster-scoped resource. If the referenced secret does not exist or does not contain valid credentials, reconciliation for the listed namespaces will fail until the secret is corrected.
+</Warning>
+
+### NamespaceCredentials field reference
+
+<ParamField path="spec.namespaces" type="string[]" required>
+  List of Kubernetes namespace names that will use the overriding credentials during reconciliation.
+</ParamField>
+
+<ParamField path="spec.secretRef" type="SecretReference" required>
+  Reference to the Kubernetes Secret containing the credentials. Specify both `name` and `namespace`.
+</ParamField>
+
+<ParamField path="spec.reconciliation" type="object">
+  Optional drift detection and reconciliation interval settings.
+</ParamField>
+
+## Permissions overview in the UI
+
+The **Settings** → **Global settings** → **Permissions** page in the Console UI provides a visual summary of the current global bindings and lets you add or remove users and groups interactively without editing CRDs.

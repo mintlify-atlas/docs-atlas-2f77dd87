@@ -1,0 +1,228 @@
+---
+title: "NotificationRouter and NotificationSink CRD reference"
+description: "Route Console events to Slack, Teams, or in-app notifications using declarative router and sink resources with regex and resource filters."
+---
+
+The Plural notification system is built from two tightly coupled CRDs: `NotificationSink` defines a delivery destination (a Slack webhook, a Microsoft Teams channel, or an in-app Plural notification), and `NotificationRouter` subscribes to Console events and forwards them to one or more sinks after applying optional filters. Both resources live in the same namespace and are linked by an `ObjectReference` in the router's `sinks` list.
+
+A typical workflow is:
+1. Create a `NotificationSink` for each delivery channel (e.g. a Slack `#platform-alerts` webhook).
+2. Create a `NotificationRouter` that specifies which event types to watch and which sinks to forward them to.
+
+## NotificationSink
+
+### Spec fields
+
+<ParamField path="name" type="string">
+  Display name for the sink in the Console API. Defaults to the Kubernetes
+  resource `metadata.name` when omitted.
+</ParamField>
+
+<ParamField path="type" type="enum" required>
+  The delivery channel type. Must be one of:
+
+  | Value | Description |
+  |---|---|
+  | `SLACK` | Deliver notifications to a Slack channel via an incoming webhook |
+  | `TEAMS` | Deliver notifications to a Microsoft Teams channel via an incoming webhook |
+  | `PLURAL` | Deliver in-app notifications within the Plural Console UI |
+</ParamField>
+
+<ParamField path="configuration" type="SinkConfiguration">
+  Type-specific delivery configuration. Populate the sub-field that matches `type`.
+
+  <ParamField path="configuration.slack" type="SinkURL">
+    Slack webhook configuration.
+
+    | Sub-field | Type | Required | Description |
+    |---|---|---|---|
+    | `url` | string | yes | Slack incoming webhook URL |
+  </ParamField>
+
+  <ParamField path="configuration.teams" type="SinkURL">
+    Microsoft Teams webhook configuration.
+
+    | Sub-field | Type | Required | Description |
+    |---|---|---|---|
+    | `url` | string | yes | Teams incoming webhook URL |
+  </ParamField>
+
+  <ParamField path="configuration.plural" type="PluralSinkConfiguration">
+    In-app notification settings.
+
+    | Sub-field | Type | Description |
+    |---|---|---|
+    | `priority` | enum | Notification priority: `LOW`, `MEDIUM`, or `HIGH` |
+    | `urgent` | boolean | When `true`, also triggers immediate email delivery via SMTP |
+  </ParamField>
+</ParamField>
+
+<ParamField path="bindings" type="Binding[]">
+  Users and groups who receive in-app notifications through this sink. Only
+  relevant for `type: PLURAL` sinks; ignored by webhook-based sinks.
+</ParamField>
+
+<ParamField path="reconciliation" type="Reconciliation">
+  Controls how frequently the controller checks for configuration drift.
+</ParamField>
+
+## NotificationRouter
+
+### Spec fields
+
+<ParamField path="name" type="string">
+  Display name for the router in the Console API. Defaults to
+  `metadata.name` when omitted.
+</ParamField>
+
+<ParamField path="events" type="string[]">
+  List of event type names to subscribe to. Use `["*"]` to subscribe to every
+  event. The full set of named events is:
+
+  | Event | Fired when… |
+  |---|---|
+  | `alert.fired` | A Prometheus/alerting rule transitions to firing |
+  | `alert.resolved` | A previously fired alert is resolved |
+  | `service.update` | A service deployment is updated |
+  | `stack.run` | An infrastructure stack run is triggered |
+  | `stack.pending` | A stack run is waiting for approval |
+  | `pipeline.update` | A pipeline stage changes state |
+  | `pr.close` | A pull request opened by Console is merged or closed |
+  | `service.insight` | An AI insight is generated for a service |
+  | `cluster.insight` | An AI insight is generated for a cluster |
+  | `stack.insight` | An AI insight is generated for a stack |
+  | `alert.insight` | An AI insight is generated for an alert |
+</ParamField>
+
+<ParamField path="filters" type="RouterFilters[]">
+  Optional list of filters. When multiple filters are specified, an event
+  is delivered if it matches any filter in the list (logical OR). Leave empty to match all events of the subscribed types.
+
+  <ParamField path="filters[].regex" type="string">
+    Regular expression matched against event content such as resource names,
+    URLs, or error messages.
+  </ParamField>
+
+  <ParamField path="filters[].serviceRef" type="ObjectReference">
+    Restrict events to those associated with a specific `ServiceDeployment`
+    resource (identified by `name` and `namespace`).
+  </ParamField>
+
+  <ParamField path="filters[].clusterRef" type="ObjectReference">
+    Restrict events to those associated with a specific `Cluster` resource.
+  </ParamField>
+
+  <ParamField path="filters[].cluster" type="string">
+    Cluster handle string. An alternative to `clusterRef` when you prefer to
+    identify the cluster by its short handle rather than a resource reference.
+  </ParamField>
+
+  <ParamField path="filters[].pipelineRef" type="ObjectReference">
+    Restrict events to those associated with a specific `Pipeline` resource.
+  </ParamField>
+</ParamField>
+
+<ParamField path="sinks" type="ObjectReference[]">
+  References to `NotificationSink` resources where matching events are delivered.
+  Each entry requires at minimum `name` (and `namespace` when the sink lives in
+  a different namespace).
+</ParamField>
+
+<ParamField path="reconciliation" type="Reconciliation">
+  Controls drift detection and reconciliation intervals.
+</ParamField>
+
+## Example: route service errors to Slack
+
+The following example creates a Slack sink and a router that forwards all
+`service.update` events for a specific cluster to that sink.
+
+```yaml
+# 1. Sink — Slack webhook
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationSink
+metadata:
+  name: platform-alerts-slack
+  namespace: plrl-deploy-operator
+spec:
+  type: SLACK
+  configuration:
+    slack:
+      url: "https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX"
+```
+
+```yaml
+# 2. Router — subscribe to service updates on the production cluster
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationRouter
+metadata:
+  name: service-errors-to-slack
+  namespace: plrl-deploy-operator
+spec:
+  events:
+    - service.update
+  filters:
+    - clusterRef:
+        name: production
+        namespace: plrl-deploy-operator
+  sinks:
+    - name: platform-alerts-slack
+      namespace: plrl-deploy-operator
+```
+
+## Example: catch-all router with Teams and in-app notifications
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationSink
+metadata:
+  name: sre-teams-channel
+  namespace: plrl-deploy-operator
+spec:
+  type: TEAMS
+  configuration:
+    teams:
+      url: "https://my-org.webhook.office.com/webhookb2/xxx"
+---
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationSink
+metadata:
+  name: inapp-urgent
+  namespace: plrl-deploy-operator
+spec:
+  type: PLURAL
+  configuration:
+    plural:
+      priority: HIGH
+      urgent: true
+  bindings:
+    - userEmail: "oncall@my-org.com"
+---
+apiVersion: deployments.plural.sh/v1alpha1
+kind: NotificationRouter
+metadata:
+  name: all-alerts-router
+  namespace: plrl-deploy-operator
+spec:
+  events:
+    - "*"
+  filters:
+    - regex: "Error|Critical|Failed"
+  sinks:
+    - name: sre-teams-channel
+      namespace: plrl-deploy-operator
+    - name: inapp-urgent
+      namespace: plrl-deploy-operator
+```
+
+<Note>
+`NotificationSink` and `NotificationRouter` are both Namespaced resources. When
+a router references a sink in the same namespace you can omit `namespace` from
+the `ObjectReference`, but including it is recommended for clarity.
+</Note>
+
+<Tip>
+Use the `regex` filter together with a specific `events` list to keep notification
+volume low. Subscribing to `["*"]` without any filter will forward every Console
+event to your sinks.
+</Tip>

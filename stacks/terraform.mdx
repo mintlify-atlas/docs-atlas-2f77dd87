@@ -1,0 +1,282 @@
+---
+title: "Running Terraform stacks with Plural Console operator"
+description: "Create Terraform stacks on Kubernetes using the InfrastructureStack CRD or the Console UI, with plan approval, managed state, and full run observability."
+---
+
+Plural Console turns Terraform into a first-class Kubernetes workload. You declare an `InfrastructureStack` resource pointing at a Git repository and a target cluster, and the Console handles the rest — polling for commits, creating runs, streaming plan output to the UI, and gating `apply` behind an optional approval step. This page walks you through creating your first Terraform stack and explains the complete run lifecycle.
+
+## Setting up your first Terraform stack
+
+<Steps>
+  <Step title="Connect a Git repository">
+    Before creating a stack you need a `GitRepository` resource that points at the repository containing your Terraform code. If you have already connected a repository for a service deployment, you can reuse it.
+
+    ```yaml
+    apiVersion: deployments.plural.sh/v1alpha1
+    kind: GitRepository
+    metadata:
+      name: infra-repo
+      namespace: infra
+    spec:
+      url: https://github.com/my-org/infrastructure.git
+    ```
+
+    Apply this to the cluster running the Plural operator, or create it through **Settings → Git repositories** in the Console UI.
+  </Step>
+
+  <Step title="Create the InfrastructureStack">
+    Create an `InfrastructureStack` resource that references the repository and the target cluster.
+
+    ```yaml
+    apiVersion: deployments.plural.sh/v1alpha1
+    kind: InfrastructureStack
+    metadata:
+      name: vpc-production
+      namespace: infra
+    spec:
+      type: TERRAFORM
+      repositoryRef:
+        kind: GitRepository
+        name: infra-repo
+        namespace: infra
+      clusterRef:
+        kind: Cluster
+        name: production
+        namespace: infra
+      git:
+        ref: main
+        folder: terraform/vpc
+      manageState: true
+      approval: true
+      configuration:
+        version: "1.6.0"
+        terraform:
+          parallelism: 10
+          approveEmpty: true
+      environment:
+        - name: TF_VAR_region
+          value: us-east-1
+        - name: AWS_ACCESS_KEY_ID
+          secretKeyRef:
+            name: aws-creds
+            key: access-key-id
+    ```
+
+    The key fields are:
+
+    | Field | Description |
+    |---|---|
+    | `spec.type` | Must be `TERRAFORM` for Terraform / OpenTofu stacks |
+    | `spec.repositoryRef` | Reference to the `GitRepository` CRD |
+    | `spec.clusterRef` | The cluster where the operator will execute the run |
+    | `spec.git.ref` | Branch, tag, or commit SHA to track |
+    | `spec.git.folder` | Path within the repository to the Terraform root module |
+    | `spec.manageState` | Let Console store Terraform state (replaces S3/TFC backend) |
+    | `spec.approval` | Require a human to approve the plan before `apply` |
+  </Step>
+
+  <Step title="Verify the stack in the Console">
+    Navigate to **Infrastructure → Stacks** in the Console UI. Your stack should appear with a status of **Pending** while the operator picks up the first run. Once the run starts you will see it transition to **Running**.
+
+    Click the stack name to open the detail view, then click the active run to watch logs stream in real time.
+  </Step>
+
+  <Step title="Review and approve the plan">
+    If you set `approval: true`, the run pauses after `terraform plan` completes and waits for a reviewer. Open the run detail view, read the plan output, and click **Approve** to proceed to `apply` — or **Reject** to cancel the run.
+
+    <Tip>
+      Use `spec.configuration.terraform.approveEmpty: true` to automatically approve plans that produce no changes, preventing stacks from being permanently blocked when infrastructure is already in sync.
+    </Tip>
+  </Step>
+</Steps>
+
+## Run lifecycle
+
+Each stack run moves through the following stages:
+
+```
+PENDING → RUNNING → (APPROVAL_REQUIRED) → SUCCESSFUL
+                                        → FAILED
+                                        → CANCELLED
+```
+
+| Stage | Description |
+|---|---|
+| `PENDING` | Run has been queued; the operator has not yet picked it up |
+| `RUNNING` | The operator is actively executing the run steps |
+| `APPROVAL_REQUIRED` | Plan completed; waiting for a reviewer to approve or reject |
+| `SUCCESSFUL` | All steps completed without errors |
+| `FAILED` | One or more steps exited with a non-zero code |
+| `CANCELLED` | Run was manually cancelled or rejected at an approval gate |
+
+## InfrastructureStack CRD reference
+
+Below is a more complete example showing the fields most commonly used for production stacks.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: InfrastructureStack
+metadata:
+  name: eks-cluster-staging
+  namespace: infra
+spec:
+  type: TERRAFORM
+  repositoryRef:
+    kind: GitRepository
+    name: infra-repo
+    namespace: infra
+  clusterRef:
+    kind: Cluster
+    name: management
+    namespace: infra
+  git:
+    ref: main
+    folder: terraform/eks/staging
+  manageState: true
+  approval: true
+  workdir: terraform/eks/staging   # override if modules reference relative paths
+  interval: 10m                    # how often Console polls for new commits
+  detach: false                    # set true to skip destroy on deletion
+  tags:
+    env: staging
+    team: platform
+  configuration:
+    version: "1.7.0"
+    terraform:
+      parallelism: 20
+      refresh: true
+      approveEmpty: true
+    hooks:
+      - cmd: infracost
+        args: ["breakdown", "--path", "."]
+        afterStage: PLAN
+  environment:
+    - name: TF_VAR_cluster_name
+      value: staging
+    - name: AWS_ROLE_ARN
+      secretKeyRef:
+        name: irsa-annotation
+        key: role-arn
+  files:
+    - mountPath: /root/.aws/credentials
+      secretRef:
+        name: aws-credentials
+  cron:
+    crontab: "0 2 * * *"   # drift detection at 02:00 every day
+    autoApprove: false
+  policyEngine:
+    type: TRIVY
+    maxSeverity: HIGH
+  bindings:
+    read:
+      - groupName: platform-viewers
+    write:
+      - groupName: platform-engineers
+```
+
+## Environment variables and secrets
+
+You can inject values into the execution environment using three sources:
+
+<Tabs>
+  <Tab title="Literal value">
+    ```yaml
+    environment:
+      - name: TF_VAR_region
+        value: us-east-1
+    ```
+  </Tab>
+  <Tab title="Secret key reference">
+    ```yaml
+    environment:
+      - name: DATABASE_PASSWORD
+        secretKeyRef:
+          name: db-secret
+          key: password
+    ```
+  </Tab>
+  <Tab title="ConfigMap key reference">
+    ```yaml
+    environment:
+      - name: TF_VAR_vpc_cidr
+        configMapRef:
+          name: network-config
+          key: vpc_cidr
+    ```
+  </Tab>
+</Tabs>
+
+For file-based credentials (such as an AWS credentials file or a kubeconfig), use `spec.files` to mount a Secret into the execution environment:
+
+```yaml
+files:
+  - mountPath: /root/.aws/credentials
+    secretRef:
+      name: aws-credentials
+```
+
+<Warning>
+  Mounting cloud credentials via `spec.files` works but couples your stack to a long-lived secret. Where possible, prefer IRSA (AWS) or Workload Identity (GCP/Azure) so the operator's service account can assume a role without static credentials.
+</Warning>
+
+## State management
+
+Setting `spec.manageState: true` instructs the Console to act as the Terraform state backend. The operator injects the appropriate `-backend-config` flags automatically; you do not need to declare a `backend` block in your Terraform code.
+
+If you prefer to manage state yourself, leave `manageState` unset (or `false`) and declare your backend normally in the Terraform source.
+
+## Reviewing output and state in the UI
+
+After a successful run, open the stack's detail page in **Infrastructure → Stacks**. You will find:
+
+- **Runs** — full list of all historical runs with timestamps, status, and triggered-by information.
+- **Output** — the `terraform output` values from the most recent successful run.
+- **State** — if `manageState: true`, a browser for the raw state JSON.
+- **Logs** — per-step streaming logs for the selected run.
+
+## Using OpenTofu
+
+To switch a stack from Terraform to OpenTofu, set the `tofu` flag in the Terraform configuration:
+
+```yaml
+configuration:
+  terraform:
+    tofu: true
+    tofuRegistry: true  # resolve providers from registry.opentofu.org
+```
+
+No other changes are needed. The operator will download the OpenTofu binary and use it in place of Terraform for all subsequent runs.
+
+## Reusing configuration with StackDefinition
+
+If many stacks share the same image, version, hooks, or custom run steps, extract those into a `StackDefinition` and reference it:
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: StackDefinition
+metadata:
+  name: terraform-standard
+  namespace: infra
+spec:
+  description: "Standard Terraform setup with infracost and Trivy scan"
+  configuration:
+    version: "1.7.0"
+    hooks:
+      - cmd: infracost
+        args: ["breakdown", "--path", "."]
+        afterStage: PLAN
+  steps:
+    - stage: VERIFY
+      cmd: trivy
+      args: ["config", "."]
+      requireApproval: false
+```
+
+Reference it from a stack:
+
+```yaml
+spec:
+  stackDefinitionRef:
+    name: terraform-standard
+    namespace: infra
+```

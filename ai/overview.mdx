@@ -1,0 +1,190 @@
+---
+title: "AI-powered features and LLM configuration in Console"
+description: "Connect an LLM provider to Plural Console to unlock automated infrastructure insights, an interactive chatbot, and sentinel anomaly monitoring."
+---
+
+Plural Console ships with a built-in AI layer that connects your chosen LLM provider to live cluster state, deployment history, and observability data. Once enabled, the AI surfaces explanations for failing services and stacks, powers a conversational assistant that understands your infrastructure, and continuously monitors clusters through configurable sentinels. Every feature is gated behind the `ai.enabled` flag in `DeploymentSettings`, so you can turn the entire integration on or off without touching individual components.
+
+## Supported LLM providers
+
+<CardGroup cols={3}>
+  <Card title="OpenAI" icon="robot">
+    GPT-4 and compatible models via the OpenAI API. The default provider when none is specified.
+  </Card>
+  <Card title="Anthropic" icon="brain">
+    Claude model family. Use the `anthropic` block to configure a token and optional model override.
+  </Card>
+  <Card title="Ollama" icon="server">
+    Self-hosted Ollama deployments. Supply a base URL and model name to keep inference entirely on-premises.
+  </Card>
+  <Card title="Azure OpenAI" icon="microsoft">
+    Azure-hosted OpenAI deployments. Configure the endpoint, API version, and access token.
+  </Card>
+  <Card title="AWS Bedrock" icon="aws">
+    AWS-managed foundation models. Authenticate with an IAM access key or IRSA.
+  </Card>
+  <Card title="GCP Vertex AI" icon="google">
+    Google Cloud Vertex AI models. Provide a service account JSON key, project, and region.
+  </Card>
+</CardGroup>
+
+<Info>
+  You can specify separate providers for regular completions (`provider`), tool-calling tasks (`toolProvider`), and vector embeddings (`embeddingProvider`). This lets you use a cheaper model for embeddings while routing complex reasoning to a more capable one.
+</Info>
+
+## Enabling AI in DeploymentSettings
+
+AI is configured through the `DeploymentSettings` custom resource. Set `ai.enabled: true` and provide credentials for at least one provider.
+
+### Quick start with OpenAI
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: DeploymentSettings
+metadata:
+  name: global
+  namespace: plrl-deploy-operator
+spec:
+  ai:
+    enabled: true
+    provider: OPENAI
+    openAI:
+      model: "gpt-4o"
+      tokenSecretRef:
+        name: openai-secret
+        key: token
+```
+
+Create the referenced secret before applying the manifest:
+
+```bash
+kubectl create secret generic openai-secret \
+  --from-literal=token=sk-... \
+  -n plrl-deploy-operator
+```
+
+### Multi-provider configuration
+
+Use `toolProvider` and `embeddingProvider` to route different workloads to the most suitable model:
+
+```yaml
+spec:
+  ai:
+    enabled: true
+    provider: ANTHROPIC
+    toolProvider: OPENAI
+    embeddingProvider: OPENAI
+    anthropic:
+      model: "claude-3-5-sonnet-latest"
+      tokenSecretRef:
+        name: anthropic-secret
+        key: token
+    openAI:
+      model: "gpt-4o-mini"
+      embeddingModel: "text-embedding-3-small"
+      tokenSecretRef:
+        name: openai-secret
+        key: token
+```
+
+## AISettings CRD reference
+
+The following fields are available under `spec.ai` in `DeploymentSettings`:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Enables or disables the AI integration globally. |
+| `provider` | enum | `OPENAI` | Primary LLM provider. One of `OPENAI`, `ANTHROPIC`, `OLLAMA`, `AZURE`, `BEDROCK`, `VERTEX`. |
+| `toolProvider` | enum | — | Optional separate provider for tool-calling tasks. |
+| `embeddingProvider` | enum | — | Optional separate provider for vector embeddings. |
+| `analysisRates.fast` | duration | — | Interval for re-analysing resources that have changed (e.g. `1h`). |
+| `analysisRates.slow` | duration | — | Interval for re-analysing resources that have not changed (e.g. `2h`). |
+| `openAI` | object | — | OpenAI-specific settings (model, token, base URL). |
+| `anthropic` | object | — | Anthropic-specific settings (model, token). |
+| `ollama` | object | — | Ollama settings (URL, model). |
+| `azure` | object | — | Azure OpenAI settings (endpoint, API version, token). |
+| `bedrock` | object | — | AWS Bedrock settings (model ID, region, IAM credentials). |
+| `vertex` | object | — | GCP Vertex AI settings (project, location, service account). |
+| `vectorStore` | object | — | Optional vector store for semantic search over infrastructure data. |
+| `tools.createPr` | object | — | Allows the AI assistant to open pull requests via a configured SCM connection. |
+
+## Provider configuration examples
+
+<Tabs>
+  <Tab title="Ollama (self-hosted)">
+    ```yaml
+    spec:
+      ai:
+        enabled: true
+        provider: OLLAMA
+        ollama:
+          url: "http://ollama.ollama.svc.cluster.local:11434"
+          model: "llama3.1"
+    ```
+  </Tab>
+  <Tab title="Azure OpenAI">
+    ```yaml
+    spec:
+      ai:
+        enabled: true
+        provider: AZURE
+        azure:
+          endpoint: "https://my-resource.openai.azure.com"
+          apiVersion: "2024-02-01"
+          model: "gpt-4"
+          tokenSecretRef:
+            name: azure-openai-secret
+            key: token
+    ```
+  </Tab>
+  <Tab title="AWS Bedrock">
+    ```yaml
+    spec:
+      ai:
+        enabled: true
+        provider: BEDROCK
+        bedrock:
+          modelId: "anthropic.claude-3-5-sonnet-20241022-v2:0"
+          region: "us-east-1"
+          awsAccessKeyId: "AKIA..."
+          awsSecretAccessKeySecretRef:
+            name: bedrock-secret
+            key: secretAccessKey
+    ```
+  </Tab>
+  <Tab title="GCP Vertex AI">
+    ```yaml
+    spec:
+      ai:
+        enabled: true
+        provider: VERTEX
+        vertex:
+          project: "my-gcp-project"
+          location: "us-central1"
+          model: "gemini-1.5-pro"
+          serviceAccountJsonSecretRef:
+            name: vertex-sa-secret
+            key: service-account.json
+    ```
+  </Tab>
+</Tabs>
+
+## What happens after enabling AI
+
+Once `ai.enabled: true` is applied, Plural Console begins three categories of background work:
+
+<Steps>
+  <Step title="Insight generation">
+    A background cron process scans services, stacks, clusters, and alerts for anomalous states. Each resource gets an `AiInsight` record attached summarising the root cause and recommended remediation.
+  </Step>
+  <Step title="Chatbot activation">
+    The in-console AI assistant becomes available. It uses the configured LLM and has access to live cluster data, service logs, and Kubernetes events to answer questions in context.
+  </Step>
+  <Step title="Sentinel monitoring">
+    Sentinels continuously evaluate custom conditions across clusters and trigger AI analysis when anomalies are detected, enabling proactive alerting without manual intervention.
+  </Step>
+</Steps>
+
+<Tip>
+  Set `analysisRates` to control how frequently insights are regenerated. A longer `slow` interval reduces LLM token consumption for stable resources while keeping `fast` short for resources that are actively changing.
+</Tip>

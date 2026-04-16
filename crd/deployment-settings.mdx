@@ -1,0 +1,285 @@
+---
+title: "DeploymentSettings CRD: global CD configuration"
+description: "Configure cluster-wide CD behavior — agent Helm values, Prometheus/Loki connections, AI providers, cost settings, and access bindings."
+---
+
+`DeploymentSettings` is the single resource that governs how the Plural deployment operator behaves across your entire cluster. Because it controls global defaults such as agent customization, monitoring integrations, LLM providers, and RBAC bindings, you should create exactly one instance per namespace where the operator runs (typically `plrl-deploy-operator`). All agent clusters inherit these settings automatically — no per-cluster configuration is needed for values set here.
+
+<Note>
+`DeploymentSettings` is a Namespaced resource, but it functions as a logical singleton. Create one instance named `global` (or any name you choose) in the operator namespace; the controller reconciles it with the Console API on every change.
+</Note>
+
+## Spec fields
+
+<ParamField path="agentHelmValues" type="object">
+  Arbitrary Helm values merged into every agent deployment. Useful for adding
+  custom annotations, labels, resource limits, or image pull secrets that should
+  apply to all managed clusters.
+</ParamField>
+
+<ParamField path="managementRepo" type="string">
+  The root Git repository URL for your infrastructure managed by Plural — typically
+  the repo created by `plural up`.
+</ParamField>
+
+<ParamField path="prometheusConnection" type="HTTPConnection">
+  Connection details for a Prometheus instance. Console uses this to query metrics
+  for dashboards and cost recommendations.
+
+  | Sub-field | Type | Required | Description |
+  |---|---|---|---|
+  | `host` | string | yes | Full URL of the Prometheus endpoint |
+  | `user` | string | no | Username for basic auth |
+  | `password` | string | no | Inline password (prefer `passwordSecretRef`) |
+  | `passwordSecretRef` | SecretKeySelector | no | Reference to a Secret key containing the password |
+</ParamField>
+
+<ParamField path="lokiConnection" type="HTTPConnection">
+  Connection details for a Loki log aggregation instance. Mirrors the same
+  `HTTPConnection` structure as `prometheusConnection`.
+</ParamField>
+
+<ParamField path="bindings" type="DeploymentSettingsBindings">
+  Global RBAC bindings controlling who can read, write, create, or access Git
+  operations through the Console.
+
+  | Sub-field | Type | Description |
+  |---|---|---|
+  | `read` | Binding[] | Users/groups that can view deployment data |
+  | `write` | Binding[] | Users/groups that can modify deployments |
+  | `create` | Binding[] | Users/groups that can create new resources |
+  | `git` | Binding[] | Users/groups with Git access |
+</ParamField>
+
+<ParamField path="ai" type="AISettings">
+  Configuration for LLM-powered features such as incident insights, stack
+  analysis, and AI-assisted PR automation. See the [AI settings](#ai-settings)
+  section below for full sub-field documentation.
+</ParamField>
+
+<ParamField path="logging" type="LoggingSettings">
+  Connection settings for a log aggregation back-end. Supported drivers are
+  `VICTORIA`, `ELASTIC`, and `OPENSEARCH`.
+
+  | Sub-field | Type | Default | Description |
+  |---|---|---|---|
+  | `enabled` | boolean | — | Enable or disable the logging integration |
+  | `driver` | enum | `VICTORIA` | Log driver: `VICTORIA`, `ELASTIC`, or `OPENSEARCH` |
+  | `victoria` | HTTPConnection | — | Config for VictoriaMetrics |
+  | `elastic` | ElasticsearchConnection | — | Config for Elasticsearch |
+  | `opensearch` | OpensearchConnection | — | Config for OpenSearch (supports IRSA) |
+</ParamField>
+
+<ParamField path="cost" type="CostSettings">
+  Controls Plural's cost management and rightsizing recommendation behavior.
+
+  | Sub-field | Type | Description |
+  |---|---|---|
+  | `recommendationCushion` | integer | Percentage buffer added above average utilization (1–99) |
+  | `recommendationThreshold` | integer | Minimum monthly cost (USD) before a recommendation is generated |
+</ParamField>
+
+<ParamField path="metrics" type="MetricsSettings">
+  OpenTelemetry metrics export configuration.
+
+  | Sub-field | Type | Default | Description |
+  |---|---|---|---|
+  | `enabled` | boolean | `false` | Toggle metrics export |
+  | `endpoint` | string | — | OTLP collector endpoint URL |
+  | `crontab` | string | — | Cron expression for export frequency, e.g. `*/5 * * * *` |
+</ParamField>
+
+<ParamField path="stacks" type="StackSettings">
+  Global defaults for infrastructure stack execution, including the Kubernetes
+  Job spec and the SCM connection reference used for stack runs.
+</ParamField>
+
+<ParamField path="deploymentRepositoryRef" type="NamespacedName">
+  Reference (`name` + `namespace`) to a `GitRepository` resource used as the
+  primary deployment repository.
+</ParamField>
+
+<ParamField path="scaffoldsRepositoryRef" type="NamespacedName">
+  Reference (`name` + `namespace`) to a `GitRepository` resource used for
+  scaffolding templates.
+</ParamField>
+
+<ParamField path="reconciliation" type="Reconciliation">
+  Controls how often the controller checks for drift between the resource spec
+  and the Console API state.
+</ParamField>
+
+## AI settings
+
+The `ai` block accepts the following top-level fields:
+
+<ParamField path="ai.enabled" type="boolean" default="false">
+  Master switch for all AI-powered features. Set to `true` to enable insight
+  generation and AI tooling.
+</ParamField>
+
+<ParamField path="ai.provider" type="enum" required>
+  The primary LLM provider. One of: `OPENAI`, `ANTHROPIC`, `OLLAMA`, `AZURE`,
+  `BEDROCK`, `VERTEX`. You must also populate the matching provider block
+  (`openAI`, `anthropic`, etc.).
+</ParamField>
+
+<ParamField path="ai.toolProvider" type="enum">
+  Optional separate provider for tool-calling tasks, which may benefit from a
+  more capable model than the main inference provider.
+</ParamField>
+
+<ParamField path="ai.embeddingProvider" type="enum">
+  Optional provider for embedding generation. Defaults to the primary `provider`
+  when not specified.
+</ParamField>
+
+<ParamField path="ai.openAI" type="OpenAISettings">
+  Settings for the OpenAI provider.
+
+  | Sub-field | Type | Required | Description |
+  |---|---|---|---|
+  | `tokenSecretRef` | SecretKeySelector | yes | Secret containing the OpenAI API token |
+  | `model` | string | no | Model name, e.g. `gpt-4o` |
+  | `toolModel` | string | no | Separate model for tool-calling |
+  | `embeddingModel` | string | no | Embedding model override |
+  | `baseUrl` | string | no | Custom base URL for OpenAI-compatible APIs |
+  | `method` | enum | no | API method: `CHAT`, `RESPONSES`, or `AUTO` |
+  | `proxyModels` | string[] | no | Additional models exposed through the AI proxy |
+</ParamField>
+
+<ParamField path="ai.anthropic" type="AIProviderSettings">
+  Settings for the Anthropic Claude provider. Shares the same structure as
+  `openAI` (model, toolModel, embeddingModel, tokenSecretRef, baseUrl, proxyModels).
+</ParamField>
+
+<ParamField path="ai.azure" type="AzureOpenAISettings">
+  Settings for Azure OpenAI.
+
+  | Sub-field | Type | Required | Description |
+  |---|---|---|---|
+  | `endpoint` | string | yes | Azure endpoint URL |
+  | `tokenSecretRef` | SecretKeySelector | yes | API key secret reference |
+  | `apiVersion` | string | no | Azure inference API version |
+  | `model` | string | no | Deployment model override |
+  | `deployments` | map[string]string | no | Model ID → deployment name mapping |
+</ParamField>
+
+<ParamField path="ai.bedrock" type="BedrockSettings">
+  Settings for AWS Bedrock.
+
+  | Sub-field | Type | Required | Description |
+  |---|---|---|---|
+  | `modelId` | string | yes | Bedrock model ID |
+  | `region` | string | yes | AWS region |
+  | `tokenSecretRef` | SecretKeySelector | no | AWS access token secret |
+  | `awsAccessKeyId` | string | no | Static AWS Access Key ID |
+  | `awsSecretAccessKeyRef` | SecretKeySelector | no | AWS Secret Access Key reference |
+</ParamField>
+
+<ParamField path="ai.ollama" type="OllamaSettings">
+  Settings for a self-hosted Ollama instance.
+
+  | Sub-field | Type | Required | Description |
+  |---|---|---|---|
+  | `url` | string | yes | Ollama server URL |
+  | `model` | string | yes | Model name to use |
+  | `tokenSecretRef` | SecretKeySelector | no | Authorization header secret |
+  | `toolModel` | string | no | Separate model for tool-calling |
+</ParamField>
+
+<ParamField path="ai.vertex" type="VertexSettings">
+  Settings for GCP Vertex AI.
+
+  | Sub-field | Type | Required | Description |
+  |---|---|---|---|
+  | `project` | string | yes | GCP project ID |
+  | `location` | string | yes | GCP region |
+  | `model` | string | no | Vertex model name |
+  | `serviceAccountJsonSecretRef` | SecretKeySelector | no | Service account JSON secret |
+</ParamField>
+
+<ParamField path="ai.analysisRates" type="AnalysisRates">
+  Controls the cadence of AI insight generation. Use Go duration strings
+  (e.g. `1h`, `30m`).
+
+  | Sub-field | Description |
+  |---|---|
+  | `fast` | Rate for changed prompts (e.g. `1h`) |
+  | `slow` | Rate for unchanged prompts (e.g. `2h`) |
+</ParamField>
+
+<ParamField path="ai.vectorStore" type="VectorStore">
+  Optional vector store for embedding-based semantic search. Supports `ELASTIC`
+  and `OPENSEARCH` back-ends.
+</ParamField>
+
+## Complete example
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: DeploymentSettings
+metadata:
+  name: global
+  namespace: plrl-deploy-operator
+spec:
+  managementRepo: "https://github.com/my-org/infrastructure"
+
+  agentHelmValues:
+    podAnnotations:
+      prometheus.io/scrape: "true"
+
+  bindings:
+    read:
+      - userEmail: "dev-team@my-org.com"
+    write:
+      - groupName: "platform-engineers"
+
+  prometheusConnection:
+    host: "https://prometheus.my-org.internal"
+    user: "read-only"
+    passwordSecretRef:
+      name: prometheus-credentials
+      key: password
+
+  lokiConnection:
+    host: "https://loki.my-org.internal"
+    passwordSecretRef:
+      name: loki-credentials
+      key: password
+
+  ai:
+    enabled: true
+    provider: OPENAI
+    openAI:
+      model: "gpt-4o"
+      tokenSecretRef:
+        name: openai-secret
+        key: token
+    analysisRates:
+      fast: 1h
+      slow: 4h
+
+  cost:
+    recommendationCushion: 20
+    recommendationThreshold: 50
+
+  metrics:
+    enabled: true
+    endpoint: "https://otel-collector.my-org.internal:4317"
+    crontab: "*/10 * * * *"
+
+  logging:
+    enabled: true
+    driver: VICTORIA
+    victoria:
+      host: "https://victoriametrics.my-org.internal"
+      passwordSecretRef:
+        name: victoria-credentials
+        key: password
+```
+
+<Tip>
+Store all API tokens and passwords in Kubernetes Secrets and reference them via
+`passwordSecretRef` or `tokenSecretRef` rather than inlining plain-text values in the spec.
+</Tip>

@@ -1,0 +1,153 @@
+---
+title: "Kubernetes cost management and usage tracking"
+description: "Plural Console tracks per-cluster and per-namespace utilisation, surfaces spending trends, cost breakdowns, and right-sizing recommendations in the UI."
+---
+
+Kubernetes workloads rarely consume exactly the resources they request, which makes it easy for CPU and memory reservations to drift well above actual utilisation. Plural Console addresses this by continuously collecting usage data from every managed cluster and aggregating it into cost and utilisation breakdowns that are visible without leaving the control plane. The data is available in both a chart view for trend analysis and a table view for detailed per-namespace or per-workload inspection.
+
+## How cost management works
+
+The Console agent running in each managed cluster periodically reports resource utilisation metrics back to the management cluster. This data is stored and associated with the cluster, enabling cross-fleet cost analysis from a single pane of glass.
+
+### Data collection
+
+The agent collects:
+
+- **CPU and memory utilisation** per namespace and workload
+- **Resource requests and limits** as configured in pod specs
+- **Utilisation-to-request ratios** used to identify over-provisioned workloads
+
+No third-party billing integration is required. The Console derives cost estimates from the utilisation data combined with configurable unit pricing, making it useful even in on-premises or private cloud environments where cloud-provider cost APIs are not available.
+
+### Cluster usage data model
+
+Each cluster's utilisation snapshot includes namespace-level breakdowns. This lets you identify which teams or applications are consuming the most resources, regardless of how many nodes the cluster runs.
+
+<Info>
+  Cost data is collected by the Plural agent and flows through the same secure channel used for deployment state synchronisation. No additional network exposure is required on the cluster side.
+</Info>
+
+## Viewing cost data in the UI
+
+The **Cost Management** section of the Console UI provides two complementary views:
+
+<CardGroup cols={2}>
+  <Card title="Chart view" icon="chart-line">
+    Visualises cost and utilisation trends over time. Use this view to identify spending spikes, track the impact of scaling changes, and compare usage across clusters or time ranges.
+  </Card>
+  <Card title="Table view" icon="table">
+    Lists per-namespace and per-workload utilisation with sortable columns. Filter by tag keys to slice data by team, environment, or application — supports both `OR` and `AND` tag conjunctions.
+  </Card>
+</CardGroup>
+
+The table view supports tag-based filtering so you can answer questions like "how much CPU is consumed by all workloads tagged `env=production`?" across your entire fleet.
+
+## Configuring cost settings
+
+Cost behaviour is configured through the `spec.cost` block in `DeploymentSettings`. The two main levers control when and how right-sizing recommendations are generated.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: DeploymentSettings
+metadata:
+  name: global
+  namespace: plrl-deploy-operator
+spec:
+  cost:
+    recommendationCushion: 20      # add 20% headroom above average utilisation
+    recommendationThreshold: 100   # only recommend for workloads costing > $100/month
+```
+
+<ParamField body="cost.recommendationCushion" type="integer">
+  A percentage of headroom to add on top of the observed average utilisation when generating a right-sizing recommendation. For example, a value of `20` produces a recommendation that is 20% higher than the measured average. This prevents recommendations from being too aggressive and leaving workloads under-resourced. Valid range: 1–99.
+</ParamField>
+
+<ParamField body="cost.recommendationThreshold" type="integer">
+  The minimum estimated monthly cost (in USD) for a workload before the Console generates a recommendation. Setting a threshold avoids generating noise for cheap workloads where the optimisation effort is not worth the savings. For example, `100` means only workloads costing more than $100/month will receive a recommendation.
+</ParamField>
+
+## Right-sizing recommendations
+
+When a workload's actual utilisation is consistently below its resource requests, Plural Console can generate a recommendation to reduce requests to a level that still provides adequate headroom. Recommendations are surfaced in the table view and can be applied through the Console UI or exported for GitOps-based changes.
+
+<Steps>
+  <Step title="Utilisation collected">
+    The agent reports average CPU and memory utilisation for each workload over the measurement window.
+  </Step>
+  <Step title="Threshold checked">
+    The Console compares the estimated monthly cost of the workload against `recommendationThreshold`. Workloads below the threshold are skipped.
+  </Step>
+  <Step title="Recommendation calculated">
+    For qualifying workloads, the recommended request is set to the observed average utilisation multiplied by `(1 + recommendationCushion / 100)`.
+  </Step>
+  <Step title="Recommendation displayed">
+    The recommendation appears in the Cost Management table alongside the current requests and observed utilisation, giving you the information needed to make an informed decision.
+  </Step>
+</Steps>
+
+## Connecting to external observability providers
+
+For deeper cost analysis, you can connect Plural Console to an external observability platform using the `ObservabilityProvider` CRD. Currently supported providers are **Datadog** and **New Relic**.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: ObservabilityProvider
+metadata:
+  name: datadog-primary
+  namespace: plrl-deploy-operator
+spec:
+  type: DATADOG
+  credentials:
+    datadog:
+      name: datadog-api-creds
+      namespace: plrl-deploy-operator
+```
+
+The referenced secret must contain two keys:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: datadog-api-creds
+  namespace: plrl-deploy-operator
+stringData:
+  apiKey: "<your-datadog-api-key>"
+  appKey: "<your-datadog-app-key>"
+```
+
+For New Relic, the secret requires a single `apiKey` entry:
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: ObservabilityProvider
+metadata:
+  name: newrelic-primary
+  namespace: plrl-deploy-operator
+spec:
+  type: NEWRELIC
+  credentials:
+    newrelic:
+      name: newrelic-api-creds
+      namespace: plrl-deploy-operator
+```
+
+<Note>
+  `ObservabilityProvider` resources are also used by `InfrastructureStack` to monitor deployment health and cancel stack runs when external health indicators degrade. The provider itself does not need to be tied exclusively to cost management.
+</Note>
+
+## Metrics export via OpenTelemetry
+
+Plural Console can export its internal metrics to an OpenTelemetry-compatible collector. This is configured separately from cost management but can be used to feed the same data into your existing observability stack:
+
+```yaml
+spec:
+  metrics:
+    enabled: true
+    endpoint: "http://otel-collector.monitoring.svc.cluster.local:4318"
+    crontab: "*/5 * * * *"   # export every 5 minutes
+```
+
+<Warning>
+  The `metrics` settings export Console-internal telemetry, not raw cluster utilisation data. Use the built-in Cost Management UI for per-cluster and per-namespace breakdowns.
+</Warning>

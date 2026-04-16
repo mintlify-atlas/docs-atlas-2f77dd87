@@ -1,0 +1,273 @@
+---
+title: "InfrastructureStack CRD: IaC execution on Kubernetes"
+description: "Run Terraform, Pulumi, and Ansible infrastructure-as-code directly from Kubernetes using the InfrastructureStack CRD with full GitOps lifecycle support."
+---
+
+An `InfrastructureStack` resource brings infrastructure-as-code execution under Kubernetes-native control. On every commit pushed to the tracked Git repository, Plural Console creates a new stack run, which the Plural deployment operator picks up and executes on the designated target cluster. This approach gives platform teams fine-grained network locality, IRSA/Workload Identity scoping, and RBAC control over every IaC operation — without leaving the Kubernetes ecosystem. Stacks support Terraform, Ansible, and custom execution images, with optional human approval gates before `apply` is triggered.
+
+<Note>
+Plural recommends using IRSA or Workload Identity over file-based credential mounts. Only use `spec.files` for credentials when no identity federation mechanism is available.
+</Note>
+
+## Resource structure
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: InfrastructureStack
+metadata:
+  name: vpc-networking
+  namespace: infra
+spec:
+  type: TERRAFORM
+  repositoryRef: {...}
+  git: {...}
+  clusterRef: {...}
+```
+
+## Spec fields
+
+<ParamField path="type" type="string" required>
+  IaC tool to use for this stack. One of:
+
+  | Value | Tool |
+  |---|---|
+  | `TERRAFORM` | HashiCorp Terraform / OpenTofu |
+  | `ANSIBLE` | Ansible playbooks |
+  | `CUSTOM` | Any tool, via a custom container image |
+</ParamField>
+
+<ParamField path="repositoryRef" type="ObjectReference">
+  Reference to the `GitRepository` object that contains the IaC source code. Omit to use an inline `git.url` instead.
+</ParamField>
+
+<ParamField path="git" type="GitRef" required>
+  Pointer into the repository for this stack's source code.
+
+  | Sub-field | Description |
+  |---|---|
+  | `ref` | Branch, tag, or commit SHA to track. |
+  | `folder` | Directory within the repository containing the IaC root. |
+</ParamField>
+
+<ParamField path="clusterRef" type="ObjectReference">
+  Target cluster where the Plural deployment operator will execute the stack run. The cluster must have the operator installed.
+</ParamField>
+
+<ParamField path="cluster" type="string">
+  Handle of the target cluster. Use instead of `clusterRef` for a human-readable reference.
+</ParamField>
+
+<ParamField path="name" type="string">
+  Display name for this stack in the Console API. Defaults to the Kubernetes `metadata.name` if omitted.
+</ParamField>
+
+<ParamField path="interval" type="string">
+  How often Plural checks for new commits and reconciles the stack. Uses Go duration format (e.g. `5m`, `1h`). Defaults to `5m`.
+</ParamField>
+
+<ParamField path="manageState" type="boolean">
+  When `true`, Plural manages the Terraform state backend on your behalf, removing the need to configure a remote backend in your Terraform code.
+</ParamField>
+
+<ParamField path="workdir" type="string">
+  Working directory within the repository root to execute commands from. Useful for monorepos or modules that import relative paths.
+</ParamField>
+
+<ParamField path="approval" type="boolean">
+  When `true`, a human must approve the Terraform plan before `apply` is triggered. This is the IaC equivalent of a pipeline approval gate.
+</ParamField>
+
+<ParamField path="detach" type="boolean">
+  When `true`, deleting this resource leaves cloud resources in place rather than running a destroy. Useful for hand-off scenarios.
+</ParamField>
+
+<ParamField path="environment" type="StackEnvironment[]">
+  Environment variables injected into every stack run. Values can be literals, Secret key references, or ConfigMap key references.
+</ParamField>
+
+<ParamField path="files" type="StackFile[]">
+  Files to mount from Kubernetes Secrets into the run environment (e.g. a cloud credentials file). Each entry requires a `mountPath` and a `secretRef`.
+</ParamField>
+
+<ParamField path="configuration" type="StackConfiguration">
+  Tool version, Docker image, lifecycle hooks, and advanced Terraform or Ansible options. See sub-fields below.
+</ParamField>
+
+<ParamField path="cron" type="StackCron">
+  Schedule-based run generation. Specify a `crontab` expression and optionally set `autoApprove: true` to bypass human approval for scheduled runs.
+</ParamField>
+
+<ParamField path="jobSpec" type="JobSpec">
+  Custom Kubernetes Job configuration for the run executor pod, e.g. to attach custom service accounts or node selectors.
+</ParamField>
+
+<ParamField path="tags" type="object">
+  Key-value tags used to filter and organise stacks in the Console UI and API.
+</ParamField>
+
+<ParamField path="actor" type="string">
+  User email to use as the default Plural authentication principal for this stack's runs.
+</ParamField>
+
+<ParamField path="scmConnectionRef" type="ObjectReference">
+  SCM connection used for interacting with pull requests from stack runs.
+</ParamField>
+
+<ParamField path="projectRef" type="ObjectReference">
+  Scopes the stack to a specific Plural project. Defaults to the default project.
+</ParamField>
+
+<ParamField path="policyEngine" type="PolicyEngine">
+  Applies a policy engine (currently `TRIVY`) to scan the Terraform plan before apply, blocking runs that exceed a configured severity threshold.
+</ParamField>
+
+<ParamField path="variables" type="object">
+  Free-form YAML object that is automatically serialised into the tool-specific variables file format (e.g. `terraform.tfvars.json` for Terraform).
+</ParamField>
+
+<ParamField path="bindings" type="Bindings">
+  Read and write RBAC policies for this stack.
+</ParamField>
+
+<ParamField path="reconciliation" type="Reconciliation">
+  Controls drift detection and reconciliation intervals.
+</ParamField>
+
+---
+
+## StackConfiguration
+
+<ParamField path="version" type="string">
+  Version of the IaC tool to use (e.g. `1.6.0` for Terraform). Plural provides default images for each supported tool version.
+</ParamField>
+
+<ParamField path="image" type="string">
+  Custom Docker image to use instead of the Plural-managed default. The image must include the IaC binary.
+</ParamField>
+
+<ParamField path="tag" type="string">
+  Docker image tag to use in combination with the default image repository.
+</ParamField>
+
+<ParamField path="hooks" type="StackHook[]">
+  Shell commands to execute after specific pipeline stages. The `afterStage` field accepts `INIT`, `PLAN`, `VERIFY`, `APPLY`, or `DESTROY`.
+</ParamField>
+
+<ParamField path="terraform" type="TerraformConfiguration">
+  Terraform-specific tuning options.
+
+  | Sub-field | Description |
+  |---|---|
+  | `parallelism` | Equivalent to `-parallelism` flag. |
+  | `refresh` | Whether to refresh state before planning. |
+  | `approveEmpty` | Auto-approve plans that produce zero changes. |
+  | `tofu` | Use OpenTofu instead of Terraform. |
+  | `tofuRegistry` | Source providers from the OpenTofu registry. |
+</ParamField>
+
+<ParamField path="ansible" type="AnsibleConfiguration">
+  Ansible-specific options including the playbook path, inventory file, private key path, and additional CLI arguments.
+</ParamField>
+
+---
+
+## StackEnvironment
+
+<ParamField path="name" type="string" required>
+  Name of the environment variable.
+</ParamField>
+
+<ParamField path="value" type="string">
+  Literal string value. Mutually exclusive with `secretKeyRef` and `configMapRef`.
+</ParamField>
+
+<ParamField path="secretKeyRef" type="SecretKeySelector">
+  References a key inside a Kubernetes Secret.
+</ParamField>
+
+<ParamField path="configMapRef" type="ConfigMapKeySelector">
+  References a key inside a Kubernetes ConfigMap.
+</ParamField>
+
+---
+
+## StackFile
+
+<ParamField path="mountPath" type="string" required>
+  Absolute path where the secret content will be written inside the run environment (e.g. `/root/.aws/credentials`).
+</ParamField>
+
+<ParamField path="secretRef" type="LocalObjectReference" required>
+  Kubernetes Secret in the same namespace to read the file content from.
+</ParamField>
+
+---
+
+## Run lifecycle (status)
+
+The `status` subresource reflects the current state of the stack's reconciliation loop:
+
+| Field | Description |
+|---|---|
+| `id` | Console API identifier for this stack. |
+| `conditions` | Kubernetes-standard condition list. `Ready` turns `True` once the stack is successfully registered and its last run completed. |
+
+<Tip>
+Watch `kubectl get infrastructurestack -n infra -w` to follow run status in real time. Runs transition through `pending → running → succeeded` (or `failed`).
+</Tip>
+
+---
+
+## Complete example: Terraform VPC stack
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: InfrastructureStack
+metadata:
+  name: vpc-networking
+  namespace: infra
+spec:
+  type: TERRAFORM
+  repositoryRef:
+    kind: GitRepository
+    name: infra-repo
+    namespace: infra
+  git:
+    ref: main
+    folder: terraform/vpc
+  clusterRef:
+    kind: Cluster
+    name: management
+    namespace: infra
+  manageState: true
+  approval: true
+  configuration:
+    version: "1.6.6"
+    terraform:
+      parallelism: 10
+      approveEmpty: true
+  environment:
+    - name: AWS_REGION
+      value: us-east-1
+    - name: TF_VAR_environment
+      value: production
+    - name: DB_PASSWORD
+      secretKeyRef:
+        name: db-secrets
+        key: password
+  cron:
+    crontab: "0 2 * * 1"
+    autoApprove: false
+  tags:
+    env: production
+    team: platform
+  bindings:
+    read:
+      - groupName: engineers
+    write:
+      - groupName: platform-team
+```
+
+<Note>
+Set `manageState: true` to let Plural handle the Terraform state backend automatically. You can then omit any `backend` block from your Terraform configuration files.
+</Note>

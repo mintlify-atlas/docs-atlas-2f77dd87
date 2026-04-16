@@ -1,0 +1,215 @@
+---
+title: "GlobalService CRD: fleet-wide service deployment"
+description: "Deploy and synchronise a service across every cluster in your fleet using tag-based targeting, distribution filters, and per-cluster template overrides."
+---
+
+A `GlobalService` resource solves the problem of keeping a single service definition consistent across dozens or hundreds of clusters. Instead of creating one `ServiceDeployment` per cluster, you define the service once — either by referencing an existing deployment as a template or by providing an inline `ServiceTemplate` — and specify a set of cluster tags or a distribution type that determines which clusters receive it. Plural Console then instantiates and reconciles the service on every matching cluster automatically. When you update the template, all instances are updated in lockstep, giving you true fleet-wide GitOps for cross-cutting concerns such as monitoring agents, security tooling, and ingress controllers.
+
+## Resource structure
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: GlobalService
+metadata:
+  name: prometheus-stack
+  namespace: infra
+spec:
+  tags:
+    env: production
+  template: {...}
+```
+
+## Spec fields
+
+<ParamField path="tags" type="object">
+  Key-value pairs used to select target clusters. Only clusters that carry **all** specified tags are included in the deployment scope. This is the primary mechanism for environment-based fleet targeting.
+</ParamField>
+
+<ParamField path="distro" type="string">
+  Restricts deployment to clusters running a specific Kubernetes distribution. One of `GENERIC`, `EKS`, `AKS`, `GKE`, `RKE`, `K3S`, `OPENSHIFT`.
+</ParamField>
+
+<ParamField path="serviceRef" type="ObjectReference">
+  Reference to an existing `ServiceDeployment` to use as the template. Plural clones this service's configuration onto every target cluster. Use `template` for an inline definition instead.
+</ParamField>
+
+<ParamField path="template" type="ServiceTemplate">
+  Inline service deployment specification applied to each matching cluster. Supports Git sources, Helm charts, Kustomize paths, and explicit configuration values.
+</ParamField>
+
+<ParamField path="name" type="string">
+  Display name for this global service in the Console API. Defaults to the Kubernetes `metadata.name`.
+</ParamField>
+
+<ParamField path="reparent" type="boolean">
+  When `true`, Console takes ownership of any existing `ServiceDeployment` on target clusters that matches the name of this global service, bringing them under unified management.
+</ParamField>
+
+<ParamField path="mgmt" type="boolean">
+  When `true`, the management cluster (the one hosting Plural Console) is included in the target set. Excluded by default.
+</ParamField>
+
+<ParamField path="interval" type="string">
+  How frequently the controller reconciles the fleet-wide deployment. Defaults to `10m`. Uses Go duration format (e.g. `5m`, `30m`, `1h`).
+</ParamField>
+
+<ParamField path="cascade" type="Cascade">
+  Controls deletion behaviour. Use `cascade.detach: true` to remove instances from Console tracking without deleting them from clusters, or `cascade.delete: true` to fully destroy all instances on cluster deletion.
+</ParamField>
+
+<ParamField path="context" type="TemplateContext">
+  Arbitrary YAML data injected into the service template during rendering. Enables per-global-service overrides of Helm values or other configuration without forking the template.
+</ParamField>
+
+<ParamField path="projectRef" type="ObjectReference">
+  Scopes the global service to clusters within a specific project, enabling multi-tenant isolation.
+</ParamField>
+
+<ParamField path="ignoreClusters" type="string[]">
+  List of cluster handles to explicitly exclude from the target set, even if they match all tag and distribution criteria.
+</ParamField>
+
+<ParamField path="reconciliation" type="Reconciliation">
+  Controls drift detection and reconciliation intervals for this resource.
+</ParamField>
+
+---
+
+## ServiceTemplate
+
+The `template` block defines the service to instantiate on each matched cluster. It mirrors the spec of a `ServiceDeployment` resource.
+
+<ParamField path="name" type="string">
+  Name to give each service instance. Defaults to the `GlobalService` name.
+</ParamField>
+
+<ParamField path="namespace" type="string">
+  Namespace in which to deploy the service on each target cluster.
+</ParamField>
+
+<ParamField path="repositoryRef" type="ObjectReference">
+  `GitRepository` containing the service manifests or Helm chart source.
+</ParamField>
+
+<ParamField path="git" type="GitRef">
+  Branch/tag and folder within the repository for this service's manifests.
+</ParamField>
+
+<ParamField path="helm" type="ServiceHelm">
+  Helm-specific settings: chart name, repository, values files, and value overrides.
+</ParamField>
+
+<ParamField path="kustomize" type="ServiceKustomize">
+  Kustomize path settings for manifest customisation.
+</ParamField>
+
+<ParamField path="templated" type="boolean">
+  When `true`, raw YAML files are passed through Liquid templating before being applied, enabling cluster-specific configuration injection.
+</ParamField>
+
+<ParamField path="contexts" type="string[]">
+  Named context bundles to attach to every service instance for shared configuration.
+</ParamField>
+
+<ParamField path="configuration" type="object">
+  Non-secret key-value pairs made available to the service template engine.
+</ParamField>
+
+<ParamField path="configurationRef" type="SecretReference">
+  Kubernetes Secret containing sensitive configuration values for the service.
+</ParamField>
+
+<ParamField path="protect" type="boolean">
+  Prevents the service instance from being automatically deleted during cluster or namespace cleanup.
+</ParamField>
+
+---
+
+## Cascade
+
+<ParamField path="detach" type="boolean">
+  Removes service instances from Console tracking but leaves the Kubernetes objects running on the target clusters.
+</ParamField>
+
+<ParamField path="delete" type="boolean">
+  Fully deletes service instances from both Console and the target clusters.
+</ParamField>
+
+---
+
+## Cluster tag targeting
+
+Tags are the most flexible way to target clusters. Any cluster registered in Console can carry arbitrary key-value tags, and `GlobalService` selects on the intersection of all tags specified in `spec.tags`.
+
+| Scenario | Tags |
+|---|---|
+| All production clusters | `env: production` |
+| Production EKS clusters | `env: production` + `distro: EKS` (use `spec.distro` for distribution) |
+| Specific team's clusters | `env: production`, `team: payments` |
+| All clusters except ignored | `env: production` + `spec.ignoreClusters` |
+
+<Note>
+Tag matching is conjunctive (logical AND). A cluster must match **every** tag in `spec.tags` to be included.
+</Note>
+
+---
+
+## Complete example: monitoring stack on all production clusters
+
+This `GlobalService` deploys the `kube-prometheus-stack` Helm chart onto every cluster tagged `env: production`. Clusters with the handle `dev-sandbox` are explicitly excluded.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: GlobalService
+metadata:
+  name: prometheus-stack
+  namespace: infra
+spec:
+  tags:
+    env: production
+  ignoreClusters:
+    - dev-sandbox
+  interval: 15m
+  reparent: false
+  cascade:
+    detach: true
+  template:
+    namespace: monitoring
+    repositoryRef:
+      kind: GitRepository
+      name: platform-charts
+      namespace: infra
+    helm:
+      chart: kube-prometheus-stack
+      version: "58.3.1"
+      repository:
+        namespace: infra
+        name: prometheus-community
+      values: |
+        prometheus:
+          prometheusSpec:
+            retention: 30d
+            storageSpec:
+              volumeClaimTemplate:
+                spec:
+                  storageClassName: gp3
+                  resources:
+                    requests:
+                      storage: 50Gi
+        alertmanager:
+          alertmanagerSpec:
+            replicas: 2
+        grafana:
+          enabled: true
+          adminPassword: ""
+          envFromSecret: grafana-admin-secret
+  bindings:
+    read:
+      - groupName: sre-team
+    write:
+      - groupName: platform-team
+```
+
+<Tip>
+Set `cascade.detach: true` during initial rollout so that if you need to remove the `GlobalService` resource you can do so without immediately destroying monitoring on all production clusters.
+</Tip>

@@ -1,0 +1,306 @@
+---
+title: "Deploy Plural Console: self-hosted Helm install guide"
+description: "Install, configure, and upgrade Plural Console using the official Helm chart on any Kubernetes cluster, or use Plural Cloud for a managed setup."
+---
+
+Plural Console ships as a single Helm chart that installs the API server, React frontend, Kubernetes operator, and all required dependencies in one step. You can run it on any conformant Kubernetes cluster you control, or skip the infrastructure entirely with Plural Cloud. This guide covers both paths, walks through the key configuration values, and explains how to upgrade safely.
+
+## Prerequisites
+
+Before installing Console, ensure your environment meets these requirements:
+
+- **Kubernetes** 1.26 or later
+- **Helm** 3.10 or later
+- **PostgreSQL** 14 or later, accessible from the cluster (the chart does not bundle a database by default)
+- A namespace for Console (recommended: `plrl-console`)
+- A DNS hostname and TLS certificate if you want a production-grade Ingress
+
+<Info>
+  Resource requests default to `100m` CPU and `250Mi` memory per pod, with
+  `replicaCount: 2`. For production workloads managing large fleets, plan for
+  at least 2 vCPUs and 2 GiB of memory available to Console pods.
+</Info>
+
+## Deployment options
+
+<Tabs>
+  <Tab title="Self-hosted (Helm)">
+    ### Add the Helm repository
+
+    ```bash
+    helm repo add plrl-console https://pluralsh.github.io/console
+    helm repo update
+    ```
+
+    ### Minimal install
+
+    The quickest path to a running Console. Replace every `CHANGEME` and
+    `REPLACE_WITH_RANDOM_SECRET` value before running.
+
+    ```bash
+    helm upgrade --install console plrl-console/console \
+      --namespace plrl-console \
+      --create-namespace \
+      --set secrets.cluster_name=management \
+      --set secrets.admin_name="Platform Admin" \
+      --set secrets.admin_email=admin@example.com \
+      --set secrets.admin_password=CHANGEME \
+      --set secrets.jwt=REPLACE_WITH_RANDOM_SECRET \
+      --set secrets.erlang=REPLACE_WITH_RANDOM_SECRET \
+      --set postgres.host=YOUR_POSTGRES_HOST \
+      --wait
+    ```
+
+    <Warning>
+      `secrets.jwt` and `secrets.erlang` must be unique random secrets.
+      Generate them with `openssl rand -hex 32`. Never share them across
+      installations or commit them to version control unencrypted.
+    </Warning>
+
+    ### Install with a values file (recommended)
+
+    For anything beyond a quick test, use a `values.yaml` file so your
+    configuration is version-controlled and repeatable.
+
+    ```bash
+    helm upgrade --install console plrl-console/console \
+      --namespace plrl-console \
+      --create-namespace \
+      --values console-values.yaml \
+      --wait
+    ```
+
+    See the [Configuration reference](#configuration-reference) section below for
+    an annotated example `values.yaml`.
+  </Tab>
+  <Tab title="Plural Cloud">
+    Plural Cloud is the fully managed offering. Plural provisions and operates
+    the Console infrastructure on your behalf — no Helm chart, no database, no
+    upgrade management required.
+
+    1. Sign up at [app.plural.sh](https://app.plural.sh).
+    2. Follow the onboarding wizard to create your organization and Console instance.
+    3. Once provisioned, open your Console URL and sign in with your Plural account.
+
+    Your Console instance is kept up to date automatically. You can still register
+    self-managed workload clusters and use every Console feature — only the
+    Console management plane is hosted by Plural.
+
+    <Note>
+      Plural Cloud stores the Console control plane on Plural's infrastructure.
+      Your workload clusters and application data remain in your own cloud
+      accounts.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Configuration reference
+
+The following `values.yaml` covers the most commonly configured options. All
+values map directly to the chart's `values.yaml` defaults; omit any key to keep
+the default.
+
+```yaml
+# Number of Console API server replicas.
+replicaCount: 2
+
+secrets:
+  # Name used to identify this management cluster in the Console UI.
+  cluster_name: management
+  # Initial admin account credentials.
+  admin_name: "Platform Admin"
+  admin_email: admin@example.com
+  admin_password: CHANGEME
+  # Cryptographic secrets — generate with: openssl rand -hex 32
+  jwt: REPLACE_WITH_RANDOM_SECRET
+  erlang: REPLACE_WITH_RANDOM_SECRET
+
+console:
+  config:
+    # Refresh token lifetime. Accepts duration strings: 7d, 24h, etc.
+    refreshTokenExpiry: 7d
+    # Admin accounts provisioned automatically on first boot.
+    adminEmails:
+      - admin@example.com
+    # Set to true for air-gapped environments (uses embedded compatibility
+    # matrices and an internal Git server instead of reaching GitHub).
+    airgap: false
+
+  # Custom OIDC provider (optional).
+  customOidc:
+    enabled: false
+    clientId: ~
+    clientSecret: ~
+    # Typically: https://{your-idp}/.well-known/openid-configuration
+    discoveryUrl: ~
+    scopes: "openid email"
+
+postgres:
+  # Hostname of your PostgreSQL instance.
+  host: YOUR_POSTGRES_HOST
+  port: 5432
+  # Name of a Kubernetes Secret containing the key specified by dsnKey.
+  dsnSecret: postgres-dsn
+  dsnKey: dsn
+
+ingress:
+  enabled: true
+  ingressClass: nginx
+  # Set to your public hostname.
+  console-dns: console.example.com
+  tls:
+    enabled: true
+  annotations:
+    kubernetes.io/tls-acme: "true"
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 250Mi
+
+# Replica pod anti-affinity (spreads pods across nodes by default).
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - console
+          topologyKey: kubernetes.io/hostname
+```
+
+## Install commands
+
+<CodeGroup>
+  ```bash Helm (inline values)
+  helm upgrade --install console plrl-console/console \
+    --namespace plrl-console \
+    --create-namespace \
+    --set secrets.cluster_name=management \
+    --set secrets.admin_email=admin@example.com \
+    --set secrets.admin_password=CHANGEME \
+    --set secrets.jwt=$(openssl rand -hex 32) \
+    --set secrets.erlang=$(openssl rand -hex 32) \
+    --set postgres.host=YOUR_POSTGRES_HOST \
+    --wait
+  ```
+
+  ```bash Helm (values file)
+  helm upgrade --install console plrl-console/console \
+    --namespace plrl-console \
+    --create-namespace \
+    --values console-values.yaml \
+    --wait
+  ```
+
+  ```bash Plural CLI
+  plural login
+  plural cd control-plane
+  ```
+</CodeGroup>
+
+<Note>
+  The Plural CLI (`plural cd control-plane`) generates a ready-to-use
+  `values.yaml` for your environment and runs the Helm install automatically.
+  Install the CLI from the [plural-cli releases page](https://github.com/pluralsh/plural-cli/releases).
+</Note>
+
+## Verifying the installation
+
+After the Helm install completes, confirm all pods are healthy:
+
+```bash
+kubectl get pods -n plrl-console
+```
+
+All pods should show `Running` or `Completed` (for the migration job). Then
+open the Console UI:
+
+```bash
+kubectl port-forward svc/console -n plrl-console 4000:4000
+```
+
+Navigate to [http://localhost:4000](http://localhost:4000) and sign in with your
+admin credentials. The **Clusters** page should show your management cluster
+registered and healthy.
+
+## Upgrading
+
+Console follows standard Helm upgrade semantics. Upgrades run a database
+migration job automatically before replacing the running pods.
+
+<Steps>
+  <Step title="Fetch the latest chart">
+    ```bash
+    helm repo update
+    helm search repo plrl-console/console --versions | head -5
+    ```
+  </Step>
+  <Step title="Review the changelog">
+    Check the [Console releases page](https://github.com/pluralsh/console/releases)
+    for any breaking changes or required values migrations before upgrading.
+  </Step>
+  <Step title="Run the upgrade">
+    ```bash
+    helm upgrade console plrl-console/console \
+      --namespace plrl-console \
+      --reuse-values \
+      --wait
+    ```
+
+    `--reuse-values` carries over all previously set values. Pass
+    `--set key=value` to override individual settings during the upgrade.
+  </Step>
+  <Step title="Verify">
+    ```bash
+    kubectl rollout status deployment/console -n plrl-console
+    kubectl get pods -n plrl-console
+    ```
+
+    Confirm the migration job completed and all pods are back to `Running`.
+  </Step>
+</Steps>
+
+<Warning>
+  Always back up your PostgreSQL database before upgrading. Console database
+  migrations are applied automatically and may not be reversible without a
+  restore.
+</Warning>
+
+## Optional components
+
+The chart includes several optional components disabled by default. Enable them
+in your `values.yaml` as needed.
+
+| Component | Values key | Purpose |
+|---|---|---|
+| Dex (OIDC broker) | `dex.enabled: true` | Federate SSO from LDAP, SAML, or OAuth providers |
+| Flux source controller | `flux2.enabled: true` | Pull Helm/OCI sources without a full Flux install |
+| Git server | `gitServer.enabled: true` | Embedded soft-serve Git server for air-gapped setups |
+| AI proxy | `aiProxy.enabled: true` | Routes AI requests through an in-cluster proxy |
+| Monitoring | `monitoring.enabled: true` | Creates `ServiceMonitor` and `PrometheusRule` resources |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Connect your first cluster and deploy a service end-to-end.
+  </Card>
+  <Card title="Continuous deployment" icon="arrows-rotate" href="/cd/overview">
+    Manage fleets of clusters and services with GitOps-native CD.
+  </Card>
+  <Card title="CRD reference" icon="code" href="/crd/cluster">
+    Declare clusters, services, and pipelines using the Console operator.
+  </Card>
+  <Card title="Infrastructure stacks" icon="layer-group" href="/stacks/overview">
+    Run Terraform and Pulumi on-cluster with full audit trails.
+  </Card>
+</CardGroup>

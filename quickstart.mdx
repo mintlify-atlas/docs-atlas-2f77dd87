@@ -1,80 +1,187 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Install Plural Console and deploy your first service"
+description: "Install Console on an existing Kubernetes cluster, connect a workload cluster, deploy your first service, and verify everything is running end-to-end."
 ---
 
-## Get started in three steps
+Plural Console turns any Kubernetes cluster into a fleet management control plane. This guide walks you through the fastest path to a working setup: install Console via Helm, register a workload cluster, create a `ServiceDeployment`, and confirm your service is live in the Console UI — all in under fifteen minutes.
 
-Get your documentation site running locally and make your first customization.
+<Note>
+  This quickstart uses the self-hosted Helm chart. If you'd rather skip
+  infrastructure setup entirely, sign up for [Plural Cloud](https://app.plural.sh)
+  and your Console is provisioned for you.
+</Note>
 
-### Step 1: Set up your local environment
+<Steps>
+  <Step title="Add the Helm repository">
+    Add the Plural Console Helm repository and fetch the latest chart index.
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+    ```bash
+    helm repo add plrl-console https://pluralsh.github.io/console
+    helm repo update
+    ```
 
-### Step 2: Deploy your changes
+    Confirm the chart is available:
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    ```bash
+    helm search repo plrl-console/console
+    ```
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    You should see `plrl-console/console` with app version `0.12.13` or later.
+  </Step>
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+  <Step title="Install Console on your management cluster">
+    Create a namespace and install Console with the minimum required values.
+    Replace the placeholder secrets with strong random strings before running this.
 
-### Step 3: Go live
+    ```bash
+    kubectl create namespace plrl-console
+    ```
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    ```bash
+    helm upgrade --install console plrl-console/console \
+      --namespace plrl-console \
+      --set secrets.cluster_name=management \
+      --set secrets.admin_name="Platform Admin" \
+      --set secrets.admin_email=admin@example.com \
+      --set secrets.admin_password=CHANGEME \
+      --set secrets.jwt=REPLACE_WITH_RANDOM_SECRET \
+      --set secrets.erlang=REPLACE_WITH_RANDOM_SECRET \
+      --set postgres.host=YOUR_POSTGRES_HOST \
+      --wait
+    ```
+
+    <Warning>
+      The `jwt` and `erlang` values must be randomly generated secrets unique to
+      your installation. Do not reuse values across environments. Generate them
+      with `openssl rand -hex 32`.
+    </Warning>
+
+    Helm will run the database migration job before starting the Console pods.
+    Wait until all pods in the `plrl-console` namespace are `Running`:
+
+    ```bash
+    kubectl get pods -n plrl-console -w
+    ```
+  </Step>
+
+  <Step title="Access the Console UI">
+    Once the pods are ready, expose the Console service to your browser.
+
+    **With port-forwarding (quickest for local testing):**
+
+    ```bash
+    kubectl port-forward svc/console -n plrl-console 4000:4000
+    ```
+
+    Open [http://localhost:4000](http://localhost:4000) and sign in with the
+    `admin_email` and `admin_password` you set in the previous step.
+
+    **With an Ingress (production):**
+
+    The chart creates an nginx Ingress by default. Set `ingress.console-dns` to
+    your desired hostname and ensure cert-manager is installed for automatic TLS:
+
+    ```bash
+    helm upgrade console plrl-console/console \
+      --namespace plrl-console \
+      --reuse-values \
+      --set ingress.console-dns=console.example.com
+    ```
+  </Step>
+
+  <Step title="Connect a workload cluster">
+    Register an existing Kubernetes cluster with Console so it can manage
+    deployments on it. In the Console UI:
+
+    1. Navigate to **Continuous Deployment** → **Clusters**.
+    2. Click **Register cluster**.
+    3. Copy the generated `kubectl` command and run it against the target cluster.
+
+    The registration command installs the [deployment operator](https://github.com/pluralsh/deployment-operator)
+    on the workload cluster and creates a secure channel back to your Console.
+
+    <Tip>
+      You can also register clusters declaratively using the `Cluster` CRD from
+      the Console operator. See the [CRD reference](/crd/cluster) for details.
+    </Tip>
+
+    Verify the cluster appears as **Healthy** in the Clusters list before
+    continuing.
+  </Step>
+
+  <Step title="Create a service deployment">
+    Deploy an application to your newly registered cluster. In the Console UI:
+
+    1. Navigate to **Continuous Deployment** → **Services**.
+    2. Click **Deploy service**.
+    3. Choose the target cluster.
+    4. Set a Git repository URL and the path inside the repo that contains your
+       Kubernetes manifests or Helm chart.
+    5. Click **Deploy**.
+
+    Alternatively, apply a `ServiceDeployment` manifest directly:
+
+    ```yaml
+    apiVersion: deployments.plural.sh/v1alpha1
+    kind: ServiceDeployment
+    metadata:
+      name: my-app
+      namespace: plrl-console
+    spec:
+      name: my-app
+      namespace: my-app
+      git:
+        folder: deploy/my-app
+        ref: main
+      repositoryRef:
+        name: my-repo
+        namespace: plrl-console
+      clusterRef:
+        kind: Cluster
+        name: my-workload-cluster
+        namespace: plrl-console
+    ```
+
+    ```bash
+    kubectl apply -f servicedeployment.yaml
+    ```
+  </Step>
+
+  <Step title="Verify the deployment">
+    Console continuously reconciles the desired state from Git. To confirm
+    the service deployed successfully:
+
+    1. Open **Continuous Deployment** → **Services** in the Console UI.
+    2. Click your service name to open the details view.
+    3. Check that the status shows **Healthy** and that the component list shows
+       your Pods, Deployments, and other resources as green.
+
+    From the CLI, you can also check the workload cluster directly:
+
+    ```bash
+    kubectl get all -n my-app
+    ```
+
+    Any drift between your Git source and the live cluster state will be
+    surfaced automatically in the Console UI with a diff view.
+  </Step>
+</Steps>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Installation reference" icon="server" href="/installation">
+    Explore all Helm values, upgrade procedures, and production-readiness
+    configuration.
+  </Card>
+  <Card title="Continuous deployment" icon="arrows-rotate" href="/cd/overview">
+    Learn how Console manages clusters, services, pipelines, and global rollouts
+    at fleet scale.
+  </Card>
+  <Card title="Infrastructure stacks" icon="layer-group" href="/stacks/overview">
+    Run Terraform and Pulumi from inside Kubernetes with full audit trails.
+  </Card>
+  <Card title="CRD reference" icon="code" href="/crd/cluster">
+    Manage everything declaratively using the Console Kubernetes operator.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

@@ -1,0 +1,129 @@
+---
+title: "Cluster CRD reference for deployments.plural.sh/v1alpha1"
+description: "Reference for the Cluster custom resource — register and manage Kubernetes clusters as GitOps deployment targets in the Plural Console fleet."
+---
+
+The `Cluster` custom resource registers a Kubernetes cluster with the Plural Console, making it available as a deployment target for `ServiceDeployment` resources. Clusters can represent any reachable Kubernetes control plane — from management clusters running the Console itself to remote workload clusters provisioned externally. The Console tracks each cluster's health, current Kubernetes version, and last-seen timestamp, and uses the cluster record to coordinate all service deployments in the fleet.
+
+**API group / version:** `deployments.plural.sh/v1alpha1`  
+**Scope:** Namespaced
+
+## Example
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: Cluster
+metadata:
+  name: prod-us-east
+  namespace: plrl-deploy-operator
+spec:
+  handle: prod-us-east
+  tags:
+    env: production
+    region: us-east-1
+  bindings:
+    read:
+      - groupName: platform-viewers
+    write:
+      - groupName: platform-engineers
+  reconciliation:
+    driftDetection: true
+    interval: 30m
+```
+
+<Note>
+Most provisioning fields (`cloud`, `cloudSettings`, `nodePools`, `providerRef`, `projectRef`, `version`, `protect`) are **deprecated**. Use the Plural Console UI or Terraform provider for cluster provisioning. This CRD is primarily used today to register externally-provisioned (BYOK) clusters and manage their metadata, tags, and access bindings.
+</Note>
+
+## Spec fields
+
+<ParamField path="handle" type="string">
+  Short, unique human-readable name that identifies this cluster in the Console API and URL. Does not need to match the cloud resource name. Required when adopting an existing cluster.
+</ParamField>
+
+<ParamField path="tags" type="map[string]string">
+  Key-value pairs used to categorize and filter clusters across the fleet. Common keys include `env`, `region`, and `team`.
+</ParamField>
+
+<ParamField path="metadata" type="RawExtension">
+  Arbitrary JSON metadata stored on the cluster record. Used for custom properties and integration with external tooling.
+</ParamField>
+
+<ParamField path="bindings" type="Bindings">
+  RBAC policy controlling who can read or write this cluster through the Console. See [Bindings](#bindings) below.
+</ParamField>
+
+<ParamField path="disableAI" type="boolean">
+  When `true`, disables AI-powered insights for this cluster.
+</ParamField>
+
+<ParamField path="reconciliation" type="Reconciliation">
+  Controls how often the operator checks for drift between the Kubernetes resource and the Console API. See [Reconciliation](#reconciliation) below.
+</ParamField>
+
+### Bindings
+
+`spec.bindings` accepts `read` and `write` arrays, each containing `Binding` objects:
+
+| Field | Type | Description |
+|---|---|---|
+| `userEmail` | string | Grant access to a user identified by email. |
+| `groupName` | string | Grant access to a group identified by name. |
+| `UserID` | string | Grant access to a user identified by Console ID. |
+| `groupID` | string | Grant access to a group identified by Console ID. |
+
+### Reconciliation
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `driftDetection` | boolean | `true` | Enable periodic drift detection between this resource and Console. |
+| `interval` | string | `30m` | How often to check for drift, e.g. `5m`, `1h`. Subject to ±50 % jitter. |
+
+## Status fields
+
+The operator writes observed state back to `status`:
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | The Console-assigned UUID for this cluster. |
+| `sha` | string | SHA of the last applied configuration, used for change detection. |
+| `currentVersion` | string | The Kubernetes version currently running on this cluster. |
+| `kasURL` | string | Kubernetes API Server URL used by the Console for cluster communication. |
+| `pingedAt` | string | RFC 3339 timestamp of the last successful cluster health check. |
+| `readonly` | boolean | `true` when the object was imported from Console and is managed externally. |
+| `conditions` | Condition array | Standard Kubernetes conditions reflecting sync and error state. |
+
+## Common patterns
+
+### Registering a BYOK cluster
+
+To register a cluster that was provisioned outside of Plural (e.g., via Terraform or a cloud console), apply a `Cluster` resource with a `handle` into the same namespace where the deploy operator runs. The operator will call the Console API and return the cluster's `id` in `status.id`.
+
+```yaml
+apiVersion: deployments.plural.sh/v1alpha1
+kind: Cluster
+metadata:
+  name: staging-gke
+  namespace: plrl-deploy-operator
+spec:
+  handle: staging-gke
+  tags:
+    env: staging
+    cloud: gcp
+```
+
+### Tagging for fleet routing
+
+Tags are the primary mechanism for routing `GlobalService` resources to a subset of clusters. Apply consistent tag schemas across all cluster records so that fleet-wide services can target the right environments.
+
+```yaml
+spec:
+  tags:
+    env: production
+    tier: app
+    cloud: aws
+```
+
+<Tip>
+Use `kubectl get cluster -n plrl-deploy-operator` to inspect sync state. The `Id` and `CurrentVersion` printer columns surface the most important status fields at a glance.
+</Tip>

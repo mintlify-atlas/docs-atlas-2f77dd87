@@ -1,0 +1,57 @@
+---
+title: "Infrastructure Stacks: Kubernetes-native IaC execution"
+description: "Run Terraform, Pulumi, and Ansible from within Kubernetes using the Plural operator — with full audit trails and GitOps-native lifecycle management."
+---
+
+Infrastructure Stacks give platform teams a Kubernetes-native way to execute Infrastructure as Code. Instead of running Terraform or Pulumi in a separate CI system, you declare an `InfrastructureStack` resource in your cluster and let the Plural operator manage the lifecycle — detecting commits, creating runs, and executing them on any target cluster you designate. Every run is tracked in the Console with full logs, state, and output, giving you the audit trail and visibility that traditional CI-based IaC approaches lack.
+
+## How stacks work
+
+The execution model follows a straightforward commit-driven loop:
+
+1. You push a commit to the Git repository referenced by your `InfrastructureStack`.
+2. The Console detects the new commit via its Git poller.
+3. A **stack run** is created and queued in the Console API.
+4. The [deployment operator](https://github.com/pluralsh/deployment-operator) running on the target cluster picks up the run and executes it.
+5. Logs, plan output, and final state are streamed back to the Console in real time.
+
+Because execution happens on the target cluster itself, your IaC code runs with the network access and IAM credentials (via IRSA, Workload Identity, or mounted secret files) that cluster already has — no credential sprawl, no VPN tunnels.
+
+## Stack types
+
+Plural supports three IaC tool types via the `spec.type` field on `InfrastructureStack`:
+
+| Type | Tool | Notes |
+|---|---|---|
+| `TERRAFORM` | Terraform / OpenTofu | Full plan → approval → apply lifecycle; optional managed state |
+| `ANSIBLE` | Ansible | Runs a playbook against a configurable inventory |
+| `CUSTOM` | Any command | Bring your own steps via a `StackDefinition` |
+
+<Note>
+  OpenTofu is supported as a drop-in replacement for Terraform. Set `spec.configuration.terraform.tofu: true` on your stack to use the OpenTofu binary and, optionally, `tofuRegistry: true` to resolve providers and modules from the OpenTofu registry.
+</Note>
+
+## Key concepts
+
+**Approval gates** — set `spec.approval: true` to require a human to review and approve the Terraform plan before `apply` runs. AI-assisted approval is also available via `spec.configuration.aiApproval`.
+
+**Managed state** — set `spec.manageState: true` to have the Console store and serve Terraform state on your behalf, removing the need for a separate S3 bucket or Terraform Cloud backend.
+
+**Cron runs** — use `spec.cron` to schedule periodic stack runs independent of Git commits. Useful for drift detection.
+
+**Policy enforcement** — attach a `spec.policyEngine` block (currently Trivy) to scan the Terraform plan for vulnerabilities before applying.
+
+**Stack definitions** — reuse common configuration across many stacks by defining a `StackDefinition` CRD and referencing it with `spec.stackDefinitionRef`.
+
+**Observable metrics** — list Prometheus-style metrics in `spec.observableMetrics` to automatically cancel a run if real-world signals indicate a problem.
+
+## Explore further
+
+<CardGroup cols={2}>
+  <Card title="Running Terraform stacks" icon="layer-group" href="/stacks/terraform">
+    Create your first Terraform stack via the UI or `InfrastructureStack` CRD and understand the full run lifecycle.
+  </Card>
+  <Card title="PR automation" icon="code-pull-request" href="/stacks/pr-automation">
+    Let developers self-serve IaC changes through templated pull requests without needing direct cluster access.
+  </Card>
+</CardGroup>
